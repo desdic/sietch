@@ -1,0 +1,13 @@
+{
+  "rootfs": {
+    "path": "../../rootfs/ubuntu",
+    "read_only": true
+  },
+  "seccomp": {
+    "syscalls": ["clone3", "close_range", "fadvise64"]
+  },
+  "filesystem": {
+    "read": ["/usr/**"],
+    "exec": ["/usr/bin/**", "/usr/lib/**"]
+  }
+}

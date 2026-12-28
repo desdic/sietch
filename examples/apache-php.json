@@ -1,0 +1,44 @@
+{
+  "include": ["parts/user.json"],
+  "name": "apache-php",
+  "hostname": "web",
+  "command": ["/usr/local/bin/start"],
+  "rootfs": { "path": "../rootfs/apache-php" },
+  "mounts": [{ "type": "tmpfs", "target": "/tmp", "size": "64M" }],
+  "cgroup": { "cpus": 1, "memory_max": "512M", "memory_swap_max": "0", "pids_max": 256 },
+  "on_violation": "deny",
+  "seccomp": {
+    "syscalls": [
+      "accept", "accept4", "access", "arch_prctl", "bind", "brk", "chdir", "chmod", "clone",
+      "close", "connect", "dup", "dup2", "epoll_create1", "epoll_ctl", "epoll_pwait", "execve",
+      "exit", "exit_group", "fcntl", "fork", "fstat", "futex", "getcwd", "getdents64", "geteuid",
+      "getgid", "getpeername", "getpid", "getppid", "getrandom", "getsockname", "getsockopt",
+      "getuid", "ioctl", "kill", "listen", "lseek", "lstat", "madvise", "membarrier", "mmap",
+      "mprotect", "mremap", "munmap", "open", "pipe", "poll", "prctl", "prlimit64", "read",
+      "readv", "recvfrom", "rename", "restart_syscall", "rt_sigaction", "rt_sigprocmask",
+      "rt_sigreturn", "sched_yield", "select", "sendfile", "set_tid_address", "setgid",
+      "setitimer", "setsid", "setsockopt", "setuid", "shutdown", "socket", "socketpair", "stat",
+      "times", "tkill", "umask", "uname", "unlink", "wait4", "write", "writev"
+    ]
+  },
+  "filesystem": {
+    "read": [
+      "/dev/null", "/dev/urandom", "/etc/apache2/**", "/etc/group", "/etc/passwd", "/etc/php84/**",
+      "/proc/**", "/srv/www/**", "/tmp/**", "/usr/lib/**", "/usr/local/bin/start"
+    ],
+    "write": ["/dev/null", "/tmp/**"],
+    "exec": [
+      "/bin/busybox", "/lib/**", "/usr/local/bin/start", "/usr/sbin/httpd", "/usr/sbin/php-fpm84"
+    ]
+  },
+  "network": {
+    "mode": "nat",
+    "publish": [{ "host_port": 8080, "port": 8080 }],
+    "connect": [
+      { "address": "0.0.0.0", "port": 65535 },
+      { "address": "127.0.0.1", "port": 65535 },
+      { "address": "::", "port": 65535 },
+      { "address": "::1", "port": 65535 }
+    ]
+  }
+}

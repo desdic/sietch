@@ -1,0 +1,41 @@
+{
+  "env": {
+    "HOME": "/tmp",
+    "TERM": "xterm"
+  },
+  "working_dir": "/",
+  "mounts": [
+    {
+      "type": "tmpfs",
+      "target": "/tmp",
+      "size": "64M",
+      "read_only": false,
+      "noexec": true
+    }
+  ],
+  "seccomp": {
+    "syscalls": [
+      "read", "write", "readv", "writev", "pread64", "pwrite64", "open", "openat", "close",
+      "lseek", "stat", "lstat", "fstat", "newfstatat", "statx", "access", "faccessat",
+      "faccessat2", "readlink", "readlinkat", "getdents64", "getcwd", "chdir", "fchdir",
+      "ioctl", "fcntl", "flock", "dup", "dup2", "dup3", "pipe", "pipe2", "poll", "ppoll",
+      "select", "pselect6", "sendfile", "fsync", "fdatasync", "ftruncate", "statfs", "fstatfs",
+      "mkdir", "mkdirat", "rmdir", "unlink", "unlinkat", "rename", "renameat", "renameat2",
+      "link", "linkat", "symlink", "symlinkat", "chmod", "fchmod", "fchmodat", "umask",
+      "utimensat", "brk", "mmap", "mprotect", "munmap", "mremap", "madvise", "rt_sigaction",
+      "rt_sigprocmask", "rt_sigreturn", "rt_sigsuspend", "rt_sigtimedwait", "sigaltstack",
+      "kill", "tgkill", "tkill", "clone", "fork", "vfork", "execve", "wait4", "exit",
+      "exit_group", "arch_prctl", "set_tid_address", "set_robust_list", "rseq", "futex",
+      "restart_syscall", "getpid", "getppid", "gettid", "getuid", "geteuid", "getgid",
+      "getegid", "getgroups", "getpgid", "getpgrp", "setpgid", "getsid", "setsid", "setuid",
+      "setgid", "getresuid", "getresgid", "nanosleep", "clock_nanosleep", "clock_gettime",
+      "clock_getres", "gettimeofday", "time", "times", "getrusage", "prlimit64", "getrlimit",
+      "sysinfo", "uname", "getrandom", "sched_yield", "sched_getaffinity",
+      "socket", "connect", "getpeername"
+    ]
+  },
+  "filesystem": {
+    "read": ["/", "/etc/**", "/proc/**", "/dev/**", "/tmp/**"],
+    "write": ["/tmp/**", "/dev/null", "/dev/tty", "/dev/shm/**"]
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "cgroup": {
+    "path": "sietch",
+    "cpus": 0.5,
+    "memory_max": "256M",
+    "memory_swap_max": "0",
+    "pids_max": 64
+  }
+}

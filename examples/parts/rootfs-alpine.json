@@ -1,0 +1,10 @@
+{
+  "rootfs": {
+    "path": "../../rootfs/example",
+    "read_only": true
+  },
+  "filesystem": {
+    "read": ["/bin/**", "/sbin/**", "/lib/**", "/usr/**"],
+    "exec": ["/bin/**", "/sbin/**", "/usr/bin/**", "/usr/sbin/**", "/lib/**"]
+  }
+}

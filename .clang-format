@@ -1,0 +1,21 @@
+# Style of the C code; run `make format`. It has no option for a blank line before
+# and after a return that is not alone in its block, so add those by hand. They
+# are kept.
+BasedOnStyle: LLVM
+IndentWidth: 8
+TabWidth: 8
+UseTab: ForContinuationAndIndentation
+ContinuationIndentWidth: 8
+ColumnLimit: 100
+BreakBeforeBraces: Linux
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+IndentCaseLabels: false
+SortIncludes: Never
+Cpp11BracedListStyle: false
+AlignEscapedNewlines: Left
+MaxEmptyLinesToKeep: 1
+AlignTrailingComments:
+  Kind: Leave
+InsertBraces: true

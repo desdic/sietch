@@ -1,0 +1,19 @@
+{
+  "include": [
+    "parts/rootfs-alpine.json", "parts/shell.json", "parts/user.json", "parts/limits.json",
+    "parts/web.json", "parts/netcat.json", "parts/no-private-networks.json"
+  ],
+  "name": "alpine-web",
+  "hostname": "alpine-web",
+  "command": ["/bin/sh"],
+  "on_violation": "deny",
+  "network": {
+    "egress": {
+      "allow": [
+        { "address": "0.0.0.0/0", "port": 443, "protocol": "tcp" },
+        { "address": "0.0.0.0/0", "port": 80, "protocol": "tcp" },
+        { "address": "9.9.9.9", "port": 53 }
+      ]
+    }
+  }
+}

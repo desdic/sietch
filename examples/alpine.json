@@ -1,0 +1,10 @@
+{
+  "include": [
+    "parts/rootfs-alpine.json", "parts/shell.json", "parts/user.json", "parts/limits.json"
+  ],
+  "name": "alpine",
+  "hostname": "alpine",
+  "command": ["/bin/sh"],
+  "on_violation": "deny",
+  "network": { "mode": "none" }
+}
