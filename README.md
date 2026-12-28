@@ -21,7 +21,7 @@ sudo ./target/release/sietch run --config examples/alpine.json -- /bin/sh
 - [Networking](doc/networking.md): network modes, NAT and the egress firewall
 - [Dry run](doc/dry-run.md): create a profile by recording a program
 - [Root filesystems](doc/images.md): the Alpine, Ubuntu and Arch Linux images, and adding software
-- [Specification](requirements/overview.md): goals and scope
+- [Specification](doc/overview.md): goals and scope
 
 ## Why sietch?
 
