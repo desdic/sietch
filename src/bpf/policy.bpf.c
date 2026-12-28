@@ -477,7 +477,8 @@ static __always_inline int check_path_in(const struct path *path, __u32 need, bo
 	__u32 missing;
 
 	if (!s) {
-		// Can happen in early programs, which are not the last to decide.
+		// Early programs can fail to get this if another task was interrupted
+		// here. Pass it on then: file_open and path_truncate still refuse.
 		return early ? 0 : violation(need, NULL, NULL);
 	}
 
@@ -1068,6 +1069,9 @@ int BPF_PROG(unix_may_send, struct socket *sock, struct socket *other)
 // programs above. It would then not be logged, and on_violation would not
 // apply. These run before both. They do not replace the programs above, as the
 // kernel can skip them if they interrupt themselves.
+//
+// Never loaded when on_violation is LOG or RECORD, as Landlock is not used
+// then. So a violation here ends the chain, and is only logged once.
 
 SEC("fmod_ret/security_file_open")
 int BPF_PROG(early_file_open, struct file *file)
