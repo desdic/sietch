@@ -9,7 +9,7 @@ use libseccomp::ScmpSyscall;
 use crate::config::{AddressRule, Filesystem, Network, Profile, Subnet};
 use crate::log;
 use crate::lsm::{
-    Access, OP_BIND, OP_CONNECT, OP_ENTRY, OP_EXEC, OP_LINK, OP_MEMORY, OP_READ, OP_SOCKET, OP_UNIX, OP_WRITE,
+    Access, OP_BIND, OP_CONNECT, OP_ENTRY, OP_EXEC, OP_LINK, OP_MAPPED, OP_MEMORY, OP_READ, OP_SOCKET, OP_UNIX, OP_WRITE,
 };
 
 /// Needed to start and stop, or used by the kernel after a signal, so a dry
@@ -49,7 +49,8 @@ pub fn extend_profile(profile: &mut Profile, recording: &Recording) {
 
     extend_filesystem(&mut profile.filesystem, &recording.accesses);
     extend_network(&mut profile.network, &recording.accesses);
-    if recording.accesses.iter().any(|a| a.op == OP_MEMORY) && !profile.allow_write_exec_memory {
+    let needs_memory = needs_write_exec_memory(&profile.filesystem, &recording.accesses);
+    if needs_memory && !profile.allow_write_exec_memory {
         profile.allow_write_exec_memory = true;
         log("warning: the program used memory that is writable and executable, so the profile \
              allows that; try it without allow_write_exec_memory, as many programs manage");
@@ -58,6 +59,23 @@ pub fn extend_profile(profile: &mut Profile, recording: &Recording) {
         log("warning: network.egress.allow is set, and may need more rules as well");
     }
     warn(recording, &profile.network);
+}
+
+/// Whether something that it mapped as code can be written with these rules.
+fn needs_write_exec_memory(rules: &Filesystem, accesses: &[Access]) -> bool {
+    let has_rule = |list: &[String], path: &str| {
+        list.iter().any(|rule| match rule.strip_suffix("/**") {
+            Some(dir) => is_below(path, dir),
+            None => rule == path,
+        })
+    };
+    accesses.iter().any(|access| match access.op {
+        OP_MEMORY => true,
+        OP_MAPPED => {
+            has_rule(&rules.write, &access.path) && !has_rule(&rules.exec, &access.path)
+        }
+        _ => false,
+    })
 }
 
 fn warn(recording: &Recording, network: &Network) {
@@ -225,6 +243,19 @@ mod tests {
         let mut rules = Filesystem::default();
         extend_filesystem(&mut rules, accesses);
         rules
+    }
+
+    #[test]
+    fn notices_code_that_can_be_written() {
+        let rules = Filesystem {
+            write: vec!["/data/**".into(), "/opt/x".into()],
+            exec: vec!["/data/bin/**".into()],
+            ..Default::default()
+        };
+        let needs = |op, path| needs_write_exec_memory(&rules, &[file(op, path)]);
+        assert!(needs(OP_MAPPED, "/data/plugin.so") && needs(OP_MAPPED, "/opt/x"));
+        assert!(!needs(OP_MAPPED, "/usr/lib/libc.so") && !needs(OP_MAPPED, "/data/bin/x"));
+        assert!(needs(OP_MEMORY, "") && !needs(OP_READ, "/data/plugin.so"));
     }
 
     #[test]

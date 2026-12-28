@@ -1,6 +1,7 @@
 // Tries to get memory that is, or was, writable and can be executed.
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -37,6 +38,17 @@ int main(void)
 	show("code-to-both", mprotect(code, SIZE, PROT_READ | PROT_WRITE | PROT_EXEC));
 	ftruncate(fd, SIZE);
 	show("file", map(PROT_READ | PROT_EXEC, MAP_SHARED, fd) == MAP_FAILED);
+
+	// Written through one descriptor, and mapped from another.
+	fd = open("/run/code", O_RDWR | O_CREAT, 0700);
+	ftruncate(fd, SIZE);
+	close(fd);
+	fd = open("/run/code", O_RDONLY);
+	show("written file", map(PROT_READ | PROT_EXEC, MAP_SHARED, fd) == MAP_FAILED);
+	unlink("/run/code");
+	show("deleted file", map(PROT_READ | PROT_EXEC, MAP_SHARED, fd) == MAP_FAILED);
+	fd = open("/mnt/memory", O_RDONLY);
+	show("library", map(PROT_READ | PROT_EXEC, MAP_PRIVATE, fd) == MAP_FAILED);
 
 	return 0;
 }

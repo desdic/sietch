@@ -730,23 +730,36 @@ fn proc_hides_the_host() {
 fn blocks_writable_and_executable_memory() {
     let mut container = Container::new("memory");
     container.with_programs().add("/seccomp/syscalls", json!(["memfd_create"]));
+    let library = format!("{PROJECT}/target/test-programs");
+    container.add(
+        "/mounts",
+        json!([
+            { "type": "tmpfs", "target": "/run", "size": "1M", "read_only": false, "noexec": false },
+            { "type": "bind", "source": library, "target": "/mnt", "noexec": false }
+        ]),
+    );
+    container.add("/filesystem/read", json!(["/run/**", "/mnt/**"]));
+    // Too broad, but the library is on a read-only mount.
+    container.add("/filesystem/write", json!(["/run/**", "/mnt/**"]));
     let result = container.run(&["/opt/memory"]);
     let blocked = "both EPERM\ndata worked\ndata-to-code EPERM\ndata-to-both EPERM\n\
                    read-only worked\nread-only-to-code EPERM\ncode worked\n\
-                   code-to-both EPERM\nfile EPERM\n";
+                   code-to-both EPERM\nfile EPERM\nwritten file EPERM\n\
+                   deleted file EPERM\nlibrary worked\n";
     assert_eq!(result.stdout, blocked, "{}", result.stderr);
     let logged = "ebpf: denied: memory that is writable and executable (pid ";
     assert!(result.stderr.contains(logged), "{}", result.stderr);
+    assert!(result.stderr.contains("executable, from /run/code (pid "), "{}", result.stderr);
 
     container.profile["allow_write_exec_memory"] = json!(true);
     let result = container.run(&["/opt/memory"]);
-    assert_eq!((result.stdout.matches("worked").count(), result.stderr.as_str()), (9, ""));
+    assert_eq!((result.stdout.matches("worked").count(), result.stderr.as_str()), (12, ""));
 
     // A dry run finds out whether it is needed.
     container.profile["allow_write_exec_memory"] = json!(false);
     container.learn(&["/opt/memory"]);
     assert_eq!(container.profile["allow_write_exec_memory"], json!(true));
-    assert_eq!(container.run(&[]).stdout.matches("worked").count(), 9);
+    assert_eq!(container.run(&[]).stdout.matches("worked").count(), 12);
 }
 
 #[test]
@@ -1486,6 +1499,24 @@ fn file_rules_cannot_be_bypassed() {
             (false, "d=/w/no/$(printf %0200d 1)/$(printf %0200d 2); mkdir -p $d"),
         ],
     );
+}
+
+#[test]
+#[ignore = "needs root; use `make test-sandbox`"]
+fn moving_files_does_not_make_them_readable() {
+    let mut container = Container::new("rename");
+    container.with_programs();
+    // Everything in /tmp can be written, but only /tmp/open can be read.
+    let read = container.profile["filesystem"]["read"].as_array_mut().unwrap();
+    read.retain(|rule| !rule.as_str().unwrap().starts_with("/tmp"));
+    let readable = json!(["/tmp/listed", "/tmp/open/**", "/tmp/app/logs/**"]);
+    container.add("/filesystem/read", readable);
+    let result = container.run(&["/opt/rename"]);
+    let expected = "move: EPERM, []\nexchange: EPERM, [public]\n\
+                    exchange back: EPERM, [public]\ndirectory: EPERM, []\n\
+                    exchange directories: EPERM, []\ndirectory above: EPERM, []\n\
+                    allowed directory: moved, [public]\nallowed exchange: moved, [public]\n";
+    assert_eq!(result.stdout, expected, "{}", result.stderr);
 }
 
 #[test]
