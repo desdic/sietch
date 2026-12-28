@@ -504,7 +504,9 @@ static __always_inline int entry_ops_from(struct scratch *s, const struct path *
 	if (end == 1) { // the root directory already ends in a slash
 		end = 0;
 	}
-	end &= PATH_MAX - 1;
+	if (end >= PATH_MAX) {
+		return 0; // cannot happen, but the verifier does not know that
+	}
 	s->path[end] = '/';
 	len = bpf_probe_read_kernel_str(&s->path[end + 1], NAME_SIZE,
 					BPF_CORE_READ(dentry, d_name.name));
