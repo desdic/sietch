@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push makes the run for the previous one pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            clang libbpf-dev libelf-dev libseccomp-dev pkg-config zlib1g-dev
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Build
+        run: make build
+
+      # The sandbox tests need root and a kernel with the BPF LSM turned on, so
+      # they are only compiled here. Run them with `make test-sandbox`.
+      - name: Test
+        run: make test
