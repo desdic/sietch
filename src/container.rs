@@ -342,6 +342,11 @@ fn exec(profile: &Profile, layers: Layers) -> anyhow::Error {
     if let Err(error) = prepare() {
         return error;
     }
+    // Command could do this too, but its error would not say which one failed.
+    let dir = &profile.working_dir;
+    if let Err(error) = std::env::set_current_dir(dir) {
+        return anyhow::Error::new(error).context(format!("cannot start in {}", dir.display()));
+    }
     let (filter, on_violation) = (profile.seccomp.clone(), profile.on_violation);
     let mut command = Command::new(&profile.command[0]);
     // Runs right before execve, so the profile does not have to allow the
@@ -360,7 +365,6 @@ fn exec(profile: &Profile, layers: Layers) -> anyhow::Error {
         .env_clear()
         .env("PATH", DEFAULT_PATH)
         .envs(&profile.env)
-        .current_dir(&profile.working_dir)
         .exec()
         .into()
 }

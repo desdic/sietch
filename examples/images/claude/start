@@ -1,0 +1,5 @@
+#!/usr/bin/bash
+# The home folder starts out empty. Without this, Claude asks for a theme and a
+# login every time.
+[ -e "$HOME/.claude.json" ] || echo '{ "hasCompletedOnboarding": true }' > "$HOME/.claude.json"
+exec claude "$@"

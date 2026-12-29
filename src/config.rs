@@ -12,7 +12,7 @@ use anyhow::{bail, ensure, Context, Result};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
-use crate::{include, lsm, seccomp};
+use crate::{home, include, lsm, seccomp};
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -578,11 +578,18 @@ impl Profile {
         Ok(profile)
     }
 
+    /// Replace a leading `~` in a path in the container.
+    pub fn expand_home(&self, path: &str) -> Result<String> {
+        home::expand(path, || home::in_container(self.env.get("HOME").map(String::as_str)))
+    }
+
     /// Add a bind mount from the command line, optionally with the rules to
     /// use all of it.
     pub fn add_bind(&mut self, bind: Bind, add_rules: bool) -> Result<()> {
         let metadata = fs::metadata(&bind.source)?;
         let target = bind.target.to_str().context("the target must be valid UTF-8")?;
+        let target = self.expand_home(target)?;
+        let target = target.as_str();
         let rule = if metadata.is_dir() { format!("{target}/**") } else { target.to_string() };
         if add_rules {
             if bind.writable {
@@ -591,11 +598,11 @@ impl Profile {
             self.filesystem.read.push(rule);
         }
 
-        self.mounts.retain(|mount| mount.target != bind.target);
+        self.mounts.retain(|mount| mount.target != Path::new(target));
         self.mounts.push(Mount {
             kind: MountType::Bind,
             source: Some(bind.source),
-            target: bind.target,
+            target: target.into(),
             size: None,
             // Root's files keep their owner; see mounts::map_owner.
             map_owner: metadata.uid() != 0 && metadata.gid() != 0,
@@ -740,10 +747,16 @@ impl FromStr for Bind {
             !target.is_some_and(|t| t.contains(':')),
             "'{text}' is not SOURCE[:TARGET][:ro|:rw]"
         );
+        let source = home::expand(source, home::on_host)?;
         let source =
-            fs::canonicalize(source).with_context(|| format!("cannot find '{source}'"))?;
+            fs::canonicalize(&source).with_context(|| format!("cannot find '{source}'"))?;
         let target = target.map_or_else(|| source.clone(), PathBuf::from);
-        ensure!(is_clean_absolute(&target), "the target must be an absolute path");
+        // The home folder in the container is only known with the profile.
+        let below_home = target.strip_prefix("~").map(|rest| Path::new("/").join(rest));
+        ensure!(
+            is_clean_absolute(below_home.as_ref().unwrap_or(&target)),
+            "the target must be an absolute path"
+        );
         // Rebuilt from its parts, to drop trailing and repeated slashes.
         Ok(Self { source, target: target.components().collect(), writable })
     }
@@ -940,7 +953,8 @@ mod tests {
         assert_eq!(bind("/usr:rw"), expected("/usr", true));
         assert_eq!(bind("/usr/:/data/:ro"), expected("/data", false));
         assert_eq!(bind("/usr:/data:rw"), expected("/data", true));
-        for bad in ["/no/such/dir", "/usr:data", "/usr:/a/../b", "/usr:/data:rx"] {
+        assert_eq!(bind("/usr:~/data:rw"), expected("~/data", true));
+        for bad in ["/usr:~/../b", "/usr:~me/b", "/no/such/dir", "/usr:data", "/usr:/a/../b", "/usr:/data:rx"] {
             assert!(bad.parse::<Bind>().is_err(), "{bad}");
         }
     }
@@ -956,6 +970,12 @@ mod tests {
         assert!(p.mounts[1].flags().read_only && p.mounts[1].flags().noexec);
         assert_eq!(p.filesystem.read, ["/data/**", "/data"]);
         assert_eq!(p.filesystem.write, ["/data/**"]);
+
+        let mut p = profile(r#", "env": { "HOME": "/home/me" }"#).unwrap();
+        p.add_bind("/usr:~/data".parse().unwrap(), true).unwrap();
+        assert_eq!(p.mounts[1].target, Path::new("/home/me/data"));
+        assert_eq!(p.filesystem.read, ["/home/me/data/**"]);
+        assert!(profile("").unwrap().add_bind("/usr:~/data".parse().unwrap(), true).is_err());
     }
 
     #[test]
