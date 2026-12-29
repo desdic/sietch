@@ -10,7 +10,7 @@ use anyhow::{bail, ensure, Context, Result};
 use nix::unistd::Pid;
 
 use crate::config::{Network, Protocol, Publish, Subnet};
-use crate::log;
+use crate::warn;
 
 const INTERFACE_PREFIX: &str = "cm";
 const TABLE_PREFIX: &str = "sietch_";
@@ -274,8 +274,8 @@ fn warn_about_other_firewalls(published: bool) {
             ),
         ] {
             if !commands.is_empty() {
-                log(format_args!(
-                    "warning: the host's firewall drops forwarded packets by default, so \
+                warn(format_args!(
+                    "the host's firewall drops forwarded packets by default, so \
                      {problem}. To allow it: {}",
                     commands.join(" && ")
                 ));

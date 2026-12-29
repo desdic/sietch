@@ -25,7 +25,7 @@ use crate::cgroup::Cgroup;
 use crate::config::{Filesystem, Network, NetworkMode, Profile, Protocol, Subnet, Violation};
 use crate::dryrun::Recording;
 use crate::journal::{self, Priority};
-use crate::log;
+use crate::{is_quiet, log, warn};
 use crate::loglimit::LogLimit;
 
 static PROGRAMS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/policy.bpf.o"));
@@ -101,7 +101,7 @@ impl Lsm {
             .context("cannot configure the eBPF programs")?;
         let has_seccomp_log = kernel_has_function("audit_seccomp");
         if !has_seccomp_log {
-            log("warning: this kernel cannot report refused syscalls; see its audit log instead");
+            warn("this kernel cannot report refused syscalls; see its audit log instead");
         }
         let unused = |name: &OsStr| {
             (!dry_run && DRY_RUN_PROGRAMS.iter().any(|unused| name == *unused))
@@ -494,7 +494,7 @@ impl ViolationLog {
             on_violation: profile.on_violation,
             limit: LogLimit::new(profile.log_limit),
             // Someone who watches should know why something was refused.
-            hint: (journal::is_enabled() && io::stderr().is_terminal())
+            hint: (!is_quiet() && journal::is_enabled() && io::stderr().is_terminal())
                 .then(|| format!("journalctl SIETCH_ID={run_id}")),
             any: false,
         })));
