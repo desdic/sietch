@@ -3,6 +3,7 @@ mod cgroup;
 mod config;
 mod container;
 mod dryrun;
+mod home;
 mod include;
 mod journal;
 mod landlock;
@@ -82,6 +83,10 @@ struct ProfileOptions {
     /// Parent cgroup, replacing the profile's cgroup.path
     #[arg(long)]
     cgroup_path: Option<PathBuf>,
+    /// Directory in the container to start in, replacing the profile's
+    /// working_dir. A leading '~' is HOME from the profile
+    #[arg(short, long, value_name = "DIR")]
+    working_dir: Option<String>,
     /// Network to use, replacing the profile's network.mode
     #[arg(long, value_enum)]
     network: Option<NetworkMode>,
@@ -103,6 +108,9 @@ impl ProfileOptions {
         let mut profile = Profile::load(&self.config)?;
         if let Some(path) = self.cgroup_path {
             profile.cgroup.path = path;
+        }
+        if let Some(dir) = self.working_dir {
+            profile.working_dir = profile.expand_home(&dir)?.into();
         }
         if let Some(mode) = self.network {
             profile.network.mode = mode;

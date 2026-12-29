@@ -1,0 +1,72 @@
+{
+  "include": [
+    "parts/rootfs-arch.json", "parts/shell.json", "parts/user.json"
+  ],
+  "name": "claude",
+  "hostname": "claude",
+  "rootfs": { "path": "../rootfs/claude" },
+  "command": ["/usr/bin/start-claude"],
+  "working_dir": "~/src/private/macrothis.nvim",
+  "env": {
+    "HOME": "/home/kgn",
+    "TERM": "xterm-256color",
+    "COLORTERM": "truecolor",
+    "LANG": "C.UTF-8",
+    "DISABLE_UPDATES": "1",
+    "DISABLE_INSTALLATION_CHECKS": "1",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+  },
+  "on_violation": "deny",
+  "allow_write_exec_memory": true,
+  "cgroup": {
+    "path": "sietch",
+    "cpus": 4,
+    "memory_max": "4G",
+    "memory_swap_max": "0",
+    "pids_max": 256
+  },
+  "mounts": [
+    { "type": "tmpfs", "target": "~", "size": "256M", "read_only": false },
+    { "type": "tmpfs", "target": "~/.claude", "size": "256M", "read_only": false },
+    {
+      "type": "bind",
+      "source": "~/.claude/.credentials.json",
+      "target": "~/.claude/.credentials.json",
+      "map_owner": true,
+      "read_only": false
+    },
+    {
+      "type": "bind",
+      "source": "~/src/private/macrothis.nvim",
+      "target": "~/src/private/macrothis.nvim",
+      "map_owner": true,
+      "read_only": false
+    },
+    {
+      "type": "bind",
+      "source": "~/src/private/macrothis.nvim/.git",
+      "target": "~/src/private/macrothis.nvim/.git",
+      "map_owner": true
+    }
+  ],
+  "filesystem": {
+    "read": ["~/**"],
+    "write": ["~/**"]
+  },
+  "seccomp": {
+    "syscalls": [
+      "alarm", "bind", "copy_file_range", "epoll_create1", "epoll_ctl", "epoll_pwait",
+      "epoll_pwait2", "epoll_wait", "eventfd2", "fchown", "fchownat", "fgetxattr",
+      "flistxattr", "getsockname", "getsockopt", "getxattr", "inotify_add_watch",
+      "inotify_init1", "inotify_rm_watch", "lgetxattr", "listen", "listxattr", "llistxattr",
+      "openat2", "pidfd_open", "prctl", "preadv2", "pwritev2", "recvfrom", "recvmsg", "sendmmsg",
+      "sendmsg", "sendto", "setsockopt", "shutdown", "socketpair", "timer_create",
+      "timer_delete", "timer_settime", "waitid"
+    ]
+  },
+  "network": {
+    "mode": "nat",
+    "connect": [{ "address": "160.79.104.0/23", "port": 443 }],
+    "dns": ["9.9.9.9"]
+  }
+}

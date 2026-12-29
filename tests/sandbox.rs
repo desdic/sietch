@@ -925,6 +925,24 @@ fn quiet_keeps_warnings_off_the_terminal() {
     assert!(logged.contains("ebpf: allowed, but not in the profile: read /srv"), "{logged}");
 }
 
+#[test]
+#[ignore = "needs root; use `make test-sandbox`"]
+fn starts_in_another_directory() {
+    let container = Container::new("workdir"); // HOME is /tmp
+    let run = |dir: &str| {
+        finish(container.command("run", &["-w", dir], &["/bin/pwd"]).spawn().unwrap())
+    };
+    for (dir, shown) in [("/etc", "/etc\n"), ("~", "/tmp\n")] {
+        let result = run(dir);
+        assert_eq!(result.stdout, shown, "{}", result.stderr);
+    }
+    for (dir, problem) in [("etc", "must be an absolute path"), ("/missing", "cannot start in /missing")] {
+        let result = run(dir);
+        assert_eq!(result.code, 125);
+        assert!(result.stderr.contains(problem), "{}", result.stderr);
+    }
+}
+
 /// Turns off the eBPF programs of a running container, as if they had a bug.
 fn switch_off_ebpf(main: u32) {
     let ids: HashSet<u32> = fs::read_dir(format!("/proc/{main}/fdinfo"))

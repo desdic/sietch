@@ -28,7 +28,7 @@ sudo ./target/release/sietch run --config examples/alpine.json --bind ~/projects
 sudo ./target/release/sietch run --config examples/alpine.json --bind ~/projects:/work:rw -- /bin/sh
 ```
 
-It is read-only without `:rw`, and always `noexec`. `TARGET` defaults to the same path. The flag also adds the `filesystem` rules needed to use it, and turns on `map_owner` unless the source belongs to root. The rest of the profile still applies, including `filesystem.deny`.
+It is read-only without `:rw`, and always `noexec`. `TARGET` defaults to the same path. A `~` in `TARGET` is the profile's `HOME`. The flag also adds the `filesystem` rules needed to use it, and turns on `map_owner` unless the source belongs to root. The rest of the profile still applies, including `filesystem.deny`.
 
 While the program runs, sietch consists of two processes on the host:
 
@@ -62,8 +62,8 @@ If the output goes to a pipe or a file, as in `sietch run ... | less`, what you 
 
 ## Options and exit codes
 
-`run --quiet` (or `-q`) shows no warnings from sietch in the terminal, such as the one about the host's firewall, and not the hint about violations either. The warnings go to the journal instead, or nowhere if violations are not logged there. Errors are still shown, and so are violations with `--log-to stderr`.
+`run --quiet` (or `-q`) shows no warnings from sietch in the terminal, such as the one about the host's firewall, and not the hint about violations either. The warnings go to the journal instead, or nowhere if violations are not logged there. Errors are still shown, and so are violations with `--log-to stderr`. Only use it once the network works, as that firewall warning says why it does not.
 
-Arguments after `--` replace the profile's `command`. `--cgroup-path` replaces its `cgroup.path`.
+Arguments after `--` replace the profile's `command`. `--cgroup-path` replaces its `cgroup.path`, and `--working-dir` (or `-w`) its `working_dir`, as in `-w '~/project'`. Quote a `~`, or your shell replaces it with your home folder on the host.
 
 sietch exits with the program's own exit code, 128 plus the signal number if a signal killed it, or 125 if the sandbox could not be set up.

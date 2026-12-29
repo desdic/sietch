@@ -22,6 +22,12 @@ See [examples/alpine.json](../examples/alpine.json), or all of it with `check --
 - **`filesystem`**: `read`, `write` and `exec` list the paths the program may use, as seen inside the container. A path is exact; `/dir/**` covers a directory and everything below it. Symlinks are followed first, so list the real path. `deny` has the same form and wins over the other three; use `/dir/**` to deny a directory.
 - **`network`**: `mode` is `none` (default), `nat` or `host`; see [Networking](networking.md). The rules apply in all of them. `connect` and `bind` list objects with an `address` (such as `10.0.0.0/8` or `::1`) and an optional `port`. `host_unix_sockets` allows Unix sockets created outside the container.
 
+A path can start with `~` for a home folder, as in `~/.config`:
+
+- On the host (`source`, `rootfs.path` and `include`), it is the home folder of whoever started sietch. With `sudo`, that is yours and not root's.
+- In the container (`target`, `working_dir` and the `filesystem` rules), it is `HOME` from the profile's `env`, which has to be set for this.
+- Not in `command` and `env`. `~name`, for someone else's home folder, does not work either.
+
 Anything not listed in `filesystem` or `network` is refused and logged. Some details:
 
 - `exec` must also cover script interpreters and the dynamic linker, for example `/lib/**`.
@@ -83,7 +89,7 @@ The files are merged in order, then the profile's own settings are put on top:
 | Objects, such as `env` or `cgroup` | Merged field by field |
 | Anything else | The last one wins |
 
-- Paths of included files and `rootfs.path` and the `source` of a mount are relative to the file they are in. Parts can include others.
+- Paths of included files and `rootfs.path` and the `source` of a mount are relative to the file they are in, unless they start with `/` or `~`. Parts can include others.
 - Rules from an included file cannot be removed, only overruled with `deny`. Keep parts small, and only include files you trust: a part can also set `on_violation` or `user`.
 - `egress.allow` in any part limits the whole profile. With a part that adds `connect` rules, it has to allow those too.
 - `check --print` shows the complete profile. `dry-run` writes a complete one as well, without `include`.

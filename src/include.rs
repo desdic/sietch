@@ -9,10 +9,15 @@ use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor}
 use serde_json::{json, Map, Value};
 
 use crate::config::Profile;
+use crate::home;
 
 /// Read a profile and everything it includes into one JSON object.
 pub fn load(path: &Path) -> Result<Value> {
-    load_file(path, &mut Vec::new())
+    let mut profile = load_file(path, &mut Vec::new())?;
+    // Needs the final HOME, which can be in another file than the paths.
+    home::expand_container_paths(&mut profile)
+        .with_context(|| format!("invalid profile {}", path.display()))?;
+    Ok(profile)
 }
 
 /// `parents` are the files that led here.
@@ -34,7 +39,8 @@ fn load_file(path: &Path, parents: &mut Vec<PathBuf>) -> Result<Value> {
     // Relative to the file it is in, not to the one that includes it.
     let make_absolute = |value: Option<&mut Value>| -> Result<()> {
         if let Some(Value::String(path)) = value {
-            *path = dir.join(&*path).to_str().context("paths must be valid UTF-8")?.to_string();
+            let expanded = home::expand(path, home::on_host)?;
+            *path = dir.join(expanded).to_str().context("paths must be valid UTF-8")?.to_string();
         }
         Ok(())
     };
@@ -46,6 +52,7 @@ fn load_file(path: &Path, parents: &mut Vec<PathBuf>) -> Result<Value> {
     parents.push(id);
     let mut merged = json!({});
     for include in includes {
+        let include = home::expand(include.to_str().context("paths must be valid UTF-8")?, home::on_host)?;
         let part = load_file(&dir.join(include), parents)
             .with_context(|| format!("included from {name}"))?;
         merge(&mut merged, part, "");

@@ -8,6 +8,9 @@ UBUNTU_DEST  ?= rootfs/ubuntu
 ARCH_IMAGE ?= sietch-arch
 ARCH_DEST  ?= rootfs/arch
 
+CLAUDE_IMAGE ?= sietch-claude
+CLAUDE_DEST  ?= rootfs/claude
+
 APACHE_IMAGE ?= sietch-apache-php
 APACHE_DEST  ?= rootfs/apache-php
 
@@ -22,7 +25,7 @@ ifeq ($(shell uname -m),x86_64)
 PROGRAMS      += abi-i386 abi-x32
 endif
 
-.PHONY: all build test test-sandbox lint format format-check clean rootfs rootfs-ubuntu rootfs-arch rootfs-apache-php
+.PHONY: all build test test-sandbox lint format format-check clean rootfs rootfs-ubuntu rootfs-arch rootfs-claude rootfs-apache-php
 
 all: build
 
@@ -86,6 +89,9 @@ rootfs-ubuntu:
 
 rootfs-arch:
 	$(MAKE) rootfs DOCKERFILE=examples/images/arch.Dockerfile IMAGE=$(ARCH_IMAGE) DEST=$(ARCH_DEST)
+
+rootfs-claude:
+	$(MAKE) rootfs DOCKERFILE=examples/images/claude.Dockerfile IMAGE=$(CLAUDE_IMAGE) DEST=$(CLAUDE_DEST)
 
 rootfs-apache-php:
 	$(MAKE) rootfs DOCKERFILE=examples/images/apache-php.Dockerfile IMAGE=$(APACHE_IMAGE) DEST=$(APACHE_DEST)
