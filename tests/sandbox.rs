@@ -889,6 +889,42 @@ fn logs_to_the_journal() {
     assert_eq!(lines[2], "test-journal stopped with exit code 1");
 }
 
+#[test]
+#[ignore = "needs root; use `make test-sandbox`"]
+fn quiet_keeps_warnings_off_the_terminal() {
+    let mut container = Container::new("quiet");
+    container.profile["on_violation"] = json!("log");
+    let warning = "warning: on_violation is 'log'";
+    let run = |options: &[&str], program: &[&str]| {
+        finish(container.command("run", options, program).spawn().unwrap()).stderr
+    };
+    let program = ["/bin/cat", "/etc/passwd"];
+    assert!(run(&[], &program).contains(warning));
+    assert_eq!(run(&["--quiet"], &program), "");
+    // Errors still show.
+    assert!(run(&["-q"], &["/missing"]).contains("/missing"));
+
+    if !Path::new("/run/systemd/journal/socket").exists() {
+        return;
+    }
+    // In a terminal, not even the hint about violations.
+    let options = ["--quiet", "--log-to", "journal"];
+    let command = container.command("run", &options, &["/bin/cat", "/srv"]);
+    let words: Vec<_> = [command.get_program()].into_iter().chain(command.get_args()).collect();
+    let line: Vec<_> = words.iter().map(|word| word.to_str().unwrap()).collect();
+    let shown = in_terminal(&line.join(" "), &[]);
+    assert!(!shown.contains("sietch: "), "{shown}");
+
+    run_ok("journalctl", &["--sync"]);
+    let filter = ["SIETCH_NAME=test-quiet", "--since=-1min", "-o", "cat"];
+    let logged = run_ok("journalctl", &filter);
+    // Once per run, as an earlier test run may show up as well.
+    let runs = logged.matches("started test-quiet as").count();
+    assert!(runs > 0, "{logged}");
+    assert_eq!(logged.matches(warning).count(), runs, "{logged}");
+    assert!(logged.contains("ebpf: allowed, but not in the profile: read /srv"), "{logged}");
+}
+
 /// Turns off the eBPF programs of a running container, as if they had a bug.
 fn switch_off_ebpf(main: u32) {
     let ids: HashSet<u32> = fs::read_dir(format!("/proc/{main}/fdinfo"))

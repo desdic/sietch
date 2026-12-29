@@ -2,12 +2,12 @@
 //! it does not end up between the program's own output.
 //!
 //! What goes wrong before that is for whoever started sietch, and always
-//! goes to stderr.
+//! goes to stderr. Only its warnings can come here instead, with `--quiet`.
 
 use std::fmt::Display;
 use std::fs;
 use std::os::unix::net::UnixDatagram;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -34,6 +34,9 @@ struct Journal {
 
 /// Unset if events go to stderr.
 static JOURNAL: OnceLock<Journal> = OnceLock::new();
+
+/// Warnings from before the journal was in use.
+static HELD: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// A new ID for this run of a container.
 pub fn new_id() -> Result<String> {
@@ -66,17 +69,39 @@ pub fn note(message: impl Display) {
     }
 }
 
+/// Log a warning to the journal, once that is in use, but never to stderr.
+pub fn hold(message: String) {
+    if is_enabled() {
+        send(Priority::Warning, &message);
+    } else if let Ok(mut held) = HELD.lock() {
+        held.push(message);
+    }
+}
+
+/// Log what `hold` kept. Not part of `enable`, as the worker process has a
+/// copy of the same warnings.
+pub fn log_held() {
+    let held = HELD.lock().map(|mut held| std::mem::take(&mut *held)).unwrap_or_default();
+    for message in held {
+        send(Priority::Warning, &message);
+    }
+}
+
 /// Log to the journal, or to stderr if that is not possible.
 pub fn event(priority: Priority, message: impl Display) {
     let message = message.to_string();
-    let sent = JOURNAL.get().is_some_and(|journal| {
-        let entry = entry(&journal.name, &journal.id, priority, &message);
-        // The worker process may not use sendto, which UnixDatagram would.
-        write(&journal.socket, &entry).is_ok()
-    });
-    if !sent {
+    if !send(priority, &message) {
         log(message);
     }
+}
+
+/// Whether the journal took it.
+fn send(priority: Priority, message: &str) -> bool {
+    JOURNAL.get().is_some_and(|journal| {
+        let entry = entry(&journal.name, &journal.id, priority, message);
+        // The worker process may not use sendto, which UnixDatagram would.
+        write(&journal.socket, &entry).is_ok()
+    })
 }
 
 /// See https://systemd.io/JOURNAL_NATIVE_PROTOCOL.

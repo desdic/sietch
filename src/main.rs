@@ -21,6 +21,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::fs::{fchown, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{bail, ensure, Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -43,6 +44,10 @@ enum Command {
     Run {
         #[command(flatten)]
         options: ProfileOptions,
+        /// Do not show warnings here, only errors. Warnings go to the journal,
+        /// if that is where violations are logged
+        #[arg(short, long)]
+        quiet: bool,
         /// Program and arguments, replacing the profile's command
         #[arg(last = true)]
         command: Vec<String>,
@@ -172,15 +177,14 @@ fn run() -> Result<i32> {
             }
             Ok(0)
         }
-        Command::Run { options, command } => {
+        Command::Run { options, quiet, command } => {
             require_root()?;
+            QUIET.store(quiet, Ordering::Relaxed);
             let load = || options.clone().load(command.clone(), false);
             let profile = load()?;
             if profile.on_violation == Violation::Log {
-                eprintln!(
-                    "sietch: warning: on_violation is 'log', so violations are allowed; \
-                     do not run untrusted programs"
-                );
+                warn("on_violation is 'log', so violations are allowed; \
+                      do not run untrusted programs");
             }
             Ok(container::run(&profile, false, load)?.0)
         }
@@ -194,6 +198,23 @@ fn run() -> Result<i32> {
 /// Print a line in one write, as sietch, init and the program share stderr.
 pub fn log(message: impl Display) {
     let _ = std::io::stderr().write_all(format!("sietch: {message}{}", terminal::line_end()).as_bytes());
+}
+
+/// Set by `run --quiet`.
+static QUIET: AtomicBool = AtomicBool::new(false);
+
+pub fn is_quiet() -> bool {
+    QUIET.load(Ordering::Relaxed)
+}
+
+/// Warn whoever started sietch, or only the journal if they do not want that.
+pub fn warn(message: impl Display) {
+    let message = format!("warning: {message}");
+    if is_quiet() {
+        journal::hold(message);
+    } else {
+        log(message);
+    }
 }
 
 pub fn report(error: &anyhow::Error) {

@@ -62,6 +62,8 @@ If the output goes to a pipe or a file, as in `sietch run ... | less`, what you 
 
 ## Options and exit codes
 
+`run --quiet` (or `-q`) shows no warnings from sietch in the terminal, such as the one about the host's firewall, and not the hint about violations either. The warnings go to the journal instead, or nowhere if violations are not logged there. Errors are still shown, and so are violations with `--log-to stderr`.
+
 Arguments after `--` replace the profile's `command`. `--cgroup-path` replaces its `cgroup.path`.
 
 sietch exits with the program's own exit code, 128 plus the signal number if a signal killed it, or 125 if the sandbox could not be set up.

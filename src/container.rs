@@ -109,6 +109,7 @@ pub fn run(
     // After starting the others, so they do not have the connection.
     if !dry_run && profile.log_to == LogTo::Journal {
         journal::enable(&profile.name, &id);
+        journal::log_held();
     }
 
     // Both have to stay until the container has stopped.

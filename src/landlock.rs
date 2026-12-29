@@ -18,7 +18,7 @@ use anyhow::{ensure, Context, Result};
 use nix::sys::stat::{fstat, SFlag};
 
 use crate::config::{Landlock, Profile, Violation};
-use crate::log;
+use crate::warn;
 
 // From linux/landlock.h.
 const EXECUTE: u64 = 1;
@@ -72,7 +72,7 @@ pub fn choose(profile: &Profile) -> Result<Option<i32>> {
             profile.landlock != Landlock::Required,
             "Landlock is not active; add 'landlock' to the lsm= kernel parameter"
         );
-        log("warning: Landlock is not active, so only eBPF checks the file rules");
+        warn("Landlock is not active, so only eBPF checks the file rules");
     }
     Ok(version)
 }

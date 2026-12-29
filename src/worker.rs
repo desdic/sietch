@@ -24,7 +24,7 @@ use crate::config::{LogTo, Profile};
 use crate::lsm::ViolationLog;
 use crate::output::Output;
 use crate::terminal::Terminal;
-use crate::{journal, log, privileges, report, seccomp};
+use crate::{journal, privileges, report, seccomp, warn};
 
 pub struct Worker {
     pid: Pid,
@@ -94,7 +94,7 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.socket = None;
         if let Ok(WaitStatus::Signaled(_, signal, _)) = waitpid(self.pid, None) {
-            log(format_args!("warning: some output may be missing ({})", signal));
+            warn(format_args!("some output may be missing ({})", signal));
         }
     }
 }

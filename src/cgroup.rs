@@ -10,7 +10,7 @@ use std::time::Duration;
 use anyhow::{bail, ensure, Context, Result};
 use nix::unistd::Pid;
 
-use crate::config;
+use crate::{config, warn};
 
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 const CPU_PERIOD_US: u64 = 100_000;
@@ -93,7 +93,7 @@ impl Drop for Cgroup {
             }
             sleep(Duration::from_millis(10));
         }
-        eprintln!("sietch: warning: could not remove cgroup {}", self.path.display());
+        warn(format_args!("could not remove cgroup {}", self.path.display()));
     }
 }
 
