@@ -117,6 +117,16 @@ fn network_warnings(profile: &Profile, warnings: &mut Vec<String>) {
 }
 
 fn mount_warnings(profile: &Profile, warnings: &mut Vec<String>) {
+    let targets = profile.mounts.iter().map(|mount| (mount.target.as_path(), mount.flags()));
+    for (target, flags) in [(Path::new("/"), profile.rootfs.flags())].into_iter().chain(targets) {
+        if !flags.read_only && !flags.noexec {
+            warnings.push(format!(
+                "{} is writable without noexec, so only the file rules stop the program from \
+                 running what it writes there",
+                target.display()
+            ));
+        }
+    }
     for mount in profile.mounts.iter().filter(|mount| mount.kind == MountType::Bind) {
         let Some(source) = &mount.source else { continue };
         let shown = source.display();
@@ -214,6 +224,15 @@ mod tests {
             }))
         };
         assert!(mount("/srv/data", false, &[]).is_empty());
+        let runs = |read_only: bool| {
+            check(serde_json::json!({ "mounts": [
+                { "type": "tmpfs", "target": "/run", "read_only": read_only, "noexec": false }
+            ] }))
+        };
+        assert!(runs(false)[0].starts_with("/run is writable without noexec"));
+        assert!(runs(true).is_empty());
+        let root = serde_json::json!({ "path": "/usr", "read_only": false });
+        assert_warns(serde_json::json!({ "rootfs": root }), "/ is writable without noexec");
         assert!(mount("/etc/ssl", true, &[]).is_empty());
         assert!(mount("/etc/ssl", false, &[])[0].contains("host's system"));
         assert!(mount("/run/docker.sock", true, &[])[0].contains("become root"));

@@ -61,6 +61,7 @@ pub const OP_ENTRY: u32 = 512;
 const OP_EGRESS: u32 = 1024;
 const OP_SYSCALL: u32 = 2048;
 pub const OP_MEMORY: u32 = 4096;
+pub const OP_MAPPED: u32 = 8192;
 const EGRESS_ALLOW: u16 = 0x4000;
 const EGRESS_DENY: u16 = 0x8000;
 /// Never sent to the kernel: removes all other operations.
@@ -294,16 +295,31 @@ fn path_rules(config: &Filesystem) -> Vec<(Vec<u8>, u32)> {
         }
     }
     // Last, so that these replace entries for the same path.
-    for denied in &config.deny {
-        let denied = Path::new(denied.strip_suffix("/**").unwrap_or(denied));
-        for parent in denied.ancestors().skip(1).filter_map(Path::to_str) {
+    for (rule, op) in &rules {
+        let path = Path::new(rule.strip_suffix("/**").unwrap_or(rule));
+        for parent in path.ancestors().skip(1).filter_map(Path::to_str) {
             let ops = allowed_ops(&rules, parent);
-            if ops != 0 {
+            // Without this, it cannot be renamed anyway.
+            if ops & OP_WRITE != 0 && is_special(&rules, rule, *op, parent) {
                 entries.push((path_key(parent, true), ops | OP_PINNED));
             }
         }
     }
     entries
+}
+
+/// Whether a rule makes a difference compared to the rest of what is below
+/// `parent`. If the program could rename that, it could choose which files the
+/// rule applies to.
+fn is_special(rules: &[(&str, u32)], rule: &str, op: u32, parent: &str) -> bool {
+    let others = ops_below(rules, parent.trim_end_matches('/'));
+    let path = rule.strip_suffix("/**").unwrap_or(rule);
+    match op {
+        OP_DENY => true,
+        // It could write its own programs there anyway.
+        OP_EXEC if allowed_ops(rules, path) & OP_WRITE != 0 => false,
+        _ => others & op == 0,
+    }
 }
 
 /// Everything the rules allow for all paths below `dir`.
@@ -660,7 +676,11 @@ impl std::fmt::Display for Access {
             return write!(f, "syscall {}", self.syscall_name());
         }
         if self.op == OP_MEMORY {
-            return f.write_str("memory that is writable and executable");
+            f.write_str("memory that is writable and executable")?;
+            if !self.path.is_empty() {
+                write!(f, ", from {}", self.path.escape_debug())?;
+            }
+            return Ok(());
         }
         if self.op == OP_EGRESS {
             // The path field has the protocol.
@@ -765,6 +785,28 @@ mod tests {
         assert_eq!(ops_for(&config, "/"), OP_READ);
         assert_eq!(ops_for(&config, "/a/b"), OP_READ);
         assert_eq!(ops_for(&config, "/tmp/a"), OP_READ | OP_WRITE);
+    }
+
+    #[test]
+    fn directories_above_special_rules_stay() {
+        let config = Filesystem {
+            read: vec!["/tmp/app/logs/**".into(), "/data/**".into(), "/data/a/b".into()],
+            write: vec!["/tmp/**".into(), "/data/**".into()],
+            exec: vec!["/data/x/bin/**".into()],
+            deny: vec![],
+        };
+        for (path, pinned) in [
+            ("/tmp", true),
+            ("/tmp/app", true),
+            ("/tmp/app/logs", false),
+            ("/tmp/other", false),
+            // These rules allow nothing that the program could not do already.
+            ("/data", false),
+            ("/data/a", false),
+            ("/data/x", false),
+        ] {
+            assert_eq!(ops_for(&config, path) & OP_PINNED != 0, pinned, "{path}");
+        }
     }
 
     #[test]

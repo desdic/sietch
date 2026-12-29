@@ -24,6 +24,10 @@ char LICENSE[] SEC("license") = "GPL";
 #define NAME_SIZE 256
 #define MAX_DEPTH 64
 // The longest key an LPM trie supports. Longer paths match on their start.
+#define S_IFMT 0170000
+#define S_IFDIR 0040000
+#define RENAME_EXCHANGE 2
+#define MNT_READONLY 0x40
 #define PROC_SUPER_MAGIC 0x9fa0
 #define PROT_WRITE 2
 #define PROT_EXEC 4
@@ -49,8 +53,14 @@ char LICENSE[] SEC("license") = "GPL";
 struct qstr { const unsigned char *name; } KERNEL;
 struct vm_area_struct { unsigned long vm_flags; } KERNEL;
 struct super_block { unsigned long s_magic; } KERNEL;
-struct dentry { struct qstr d_name; struct super_block *d_sb; struct dentry *d_parent; } KERNEL;
-struct vfsmount { struct dentry *mnt_root; } KERNEL;
+struct inode { unsigned short i_mode; unsigned int i_nlink; } KERNEL;
+struct dentry {
+	struct qstr d_name;
+	struct super_block *d_sb;
+	struct dentry *d_parent;
+	struct inode *d_inode;
+} KERNEL;
+struct vfsmount { struct dentry *mnt_root; int mnt_flags; } KERNEL;
 struct mount {
 	struct mount *mnt_parent;
 	struct dentry *mnt_mountpoint;
@@ -93,14 +103,16 @@ enum op {
 	OP_LINK = 32,
 	OP_SOCKET = 64,
 	OP_UNIX = 128,
-	// Marks directories above a denied path. Renaming one would move the
-	// denied path out from under its rule.
+	// Marks directories above a path that has other rules. Renaming one, or
+	// putting another in its place, would change which files those apply to.
 	OP_PINNED = 256,
 	// Added in dry runs when a name in a directory is created or removed.
 	OP_ENTRY = 512,
 	OP_EGRESS = 1024,
 	OP_SYSCALL = 2048,
 	OP_MEMORY = 4096,
+	// Only in dry runs: a file that could be written was mapped as code.
+	OP_MAPPED = 8192,
 };
 
 // The egress firewall keeps its rules in `addresses` too. In place of an
@@ -465,7 +477,8 @@ static __always_inline int check_path_in(const struct path *path, __u32 need, bo
 	__u32 missing;
 
 	if (!s) {
-		// Can happen in early programs, which are not the last to decide.
+		// Early programs can fail to get this if another task was interrupted
+		// here. Pass it on then: file_open and path_truncate still refuse.
 		return early ? 0 : violation(need, NULL, NULL);
 	}
 
@@ -504,7 +517,9 @@ static __always_inline int entry_ops_from(struct scratch *s, const struct path *
 	if (end == 1) { // the root directory already ends in a slash
 		end = 0;
 	}
-	end &= PATH_MAX - 1;
+	if (end >= PATH_MAX) {
+		return 0; // cannot happen, but the verifier does not know that
+	}
 	s->path[end] = '/';
 	len = bpf_probe_read_kernel_str(&s->path[end + 1], NAME_SIZE,
 					BPF_CORE_READ(dentry, d_name.name));
@@ -516,6 +531,66 @@ static __always_inline int entry_ops(struct scratch *s, const struct path *dir,
 				     struct dentry *dentry)
 {
 	return entry_ops_from(s, dir, dentry, KFUNC_OR_HELPER);
+}
+
+// What is allowed for everything in a directory, except where a more specific
+// rule allows more.
+static __always_inline int ops_inside(struct scratch *s, const struct path *dir,
+				      struct dentry *dentry)
+{
+	long len = get_path(dir, s, KFUNC_OR_HELPER);
+	__u32 end;
+
+	if (len <= 1) {
+		return 0;
+	}
+
+	end = len - 1;
+	if (end == 1) {
+		end = 0;
+	}
+	if (end >= PATH_MAX) {
+		return 0;
+	}
+	s->path[end] = '/';
+	len = bpf_probe_read_kernel_str(&s->path[end + 1], NAME_SIZE,
+					BPF_CORE_READ(dentry, d_name.name));
+	if (len <= 0 || len > NAME_SIZE) {
+		return 0;
+	}
+	// In place of the NUL, so that this matches the rule for what is inside.
+	s->path[end + len] = '/';
+	s->path[end + len + 1] = 0;
+
+	return allowed_ops(s, end + len + 2);
+}
+
+// Moving something must not allow more than before.
+static __always_inline int check_move(struct scratch *s, const struct path *from_dir,
+				      struct dentry *from, const struct path *to_dir,
+				      struct dentry *to)
+{
+	__u32 old_ops = entry_ops(s, from_dir, from);
+	__u32 new_ops = entry_ops(s, to_dir, to);
+	__u32 gained = new_ops & ~old_ops & OP_READ;
+
+	if (gained) {
+		return violation(gained, s->path, NULL);
+	}
+
+	if ((BPF_CORE_READ(from, d_inode, i_mode) & S_IFMT) != S_IFDIR) {
+		return 0;
+	}
+
+	old_ops = ops_inside(s, from_dir, from);
+	new_ops = ops_inside(s, to_dir, to);
+	gained = new_ops & ~old_ops & (OP_READ | OP_WRITE | OP_EXEC);
+	// The program could write its own programs there anyway.
+	if (new_ops & OP_WRITE) {
+		gained &= ~OP_EXEC;
+	}
+
+	return gained ? violation(gained, s->path, NULL) : 0;
 }
 
 static __always_inline int entry_violation(struct scratch *s)
@@ -650,7 +725,7 @@ int BPF_PROG(path_link, struct dentry *old_dentry, const struct path *new_dir,
 
 SEC("lsm/path_rename")
 int BPF_PROG(path_rename, const struct path *old_dir, struct dentry *old_dentry,
-	     const struct path *new_dir, struct dentry *new_dentry)
+	     const struct path *new_dir, struct dentry *new_dentry, unsigned int flags)
 {
 	struct scratch *s;
 	__u32 old_ops, new_ops;
@@ -683,16 +758,61 @@ int BPF_PROG(path_rename, const struct path *old_dir, struct dentry *old_dentry,
 		}
 	}
 
-	// Moving a file must not make it readable.
-	if (new_ops & ~old_ops & OP_READ) {
-		return violation(OP_READ, s->path, NULL);
+	verdict = check_move(s, old_dir, old_dentry, new_dir, new_dentry);
+	if (verdict || !(flags & RENAME_EXCHANGE)) {
+		return verdict;
 	}
 
-	return 0;
+	// The kernel only calls this once for both directions.
+	return check_move(s, new_dir, new_dentry, old_dir, old_dentry);
 }
 
 // ---- Memory ----------------------------------------------------------------
 // Code that an attacker brings along has to be written before it can run.
+
+// A file that the program may write to is as good as writable memory, even if
+// it is mapped from a descriptor that is only for reading.
+static __always_inline int check_mapped_file(struct file *file)
+{
+	struct scratch *s;
+	__u32 ops;
+	long len;
+
+	if (BPF_CORE_READ(file, f_mode) & FMODE_WRITE) {
+		return violation(OP_MEMORY, NULL, NULL);
+	}
+
+	s = get_scratch();
+	if (!s) {
+		return violation(OP_MEMORY, NULL, NULL);
+	}
+
+	len = get_path(&file->f_path, s, KFUNC_OR_HELPER);
+	if (len <= 0) {
+		return violation(OP_MEMORY, NULL, NULL);
+	}
+
+	ops = allowed_ops(s, len);
+	// It may run its own programs from there, so this would not stop anything.
+	if (ops & OP_EXEC) {
+		return 0;
+	}
+
+	// Deleted, or only in memory. The path does not tell who can write to it.
+	if (!BPF_CORE_READ(file, f_path.dentry, d_inode, i_nlink)) {
+		return violation(OP_MEMORY, s->path, NULL);
+	}
+
+	if (BPF_CORE_READ(file, f_path.mnt, mnt_flags) & MNT_READONLY) {
+		return 0;
+	}
+
+	if (config.on_violation == RECORD) {
+		remember(OP_MAPPED, s->path, NULL); // there are no rules yet
+	}
+
+	return ops & OP_WRITE ? violation(OP_MEMORY, s->path, NULL) : 0;
+}
 
 SEC("lsm/mmap_file")
 int BPF_PROG(mmap_file, struct file *file, unsigned long asked, unsigned long prot)
@@ -701,12 +821,11 @@ int BPF_PROG(mmap_file, struct file *file, unsigned long asked, unsigned long pr
 		return 0;
 	}
 
-	// A file that is open for writing can be changed after it was mapped.
-	if (prot & PROT_WRITE || (file && BPF_CORE_READ(file, f_mode) & FMODE_WRITE)) {
+	if (prot & PROT_WRITE) {
 		return violation(OP_MEMORY, NULL, NULL);
 	}
 
-	return 0;
+	return file ? check_mapped_file(file) : 0;
 }
 
 SEC("lsm/file_mprotect")
@@ -950,6 +1069,9 @@ int BPF_PROG(unix_may_send, struct socket *sock, struct socket *other)
 // programs above. It would then not be logged, and on_violation would not
 // apply. These run before both. They do not replace the programs above, as the
 // kernel can skip them if they interrupt themselves.
+//
+// Never loaded when on_violation is LOG or RECORD, as Landlock is not used
+// then. So a violation here ends the chain, and is only logged once.
 
 SEC("fmod_ret/security_file_open")
 int BPF_PROG(early_file_open, struct file *file)
