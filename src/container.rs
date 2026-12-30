@@ -22,7 +22,7 @@ use nix::sys::signal::{kill, signal, SigHandler, SigSet, Signal};
 use nix::sys::wait::{waitpid, WaitPidFlag, WaitStatus};
 use nix::unistd::{fork, sethostname, setgroups, setsid, ForkResult, Pid, Uid};
 
-use crate::cgroup::Cgroup;
+use crate::cgroup::{retry_while_dying, Cgroup};
 use crate::config::{LogTo, NetworkMode, Profile};
 use crate::dryrun::Recording;
 use crate::journal::{self, Priority};
@@ -58,7 +58,7 @@ pub fn run(
 
     let (host_uid, _) = profile.host_ids();
     if profile.user.host_uid.is_none() {
-        ensure_unused(host_uid)?;
+        retry_while_dying(|| ensure_unused(host_uid))?;
     }
 
     let owner_maps = mounts::owner_maps(profile)?;

@@ -495,7 +495,34 @@ fn dies_with_sietch_and_can_start_again() {
 
     child.crash();
     wait_until("the program to die", || !is_running(&sleeper.join("\0")));
-    assert_eq!(container.run(&["/bin/true"]).code, 0);
+    let again = container.run(&["/bin/true"]);
+    assert_eq!(again.code, 0, "{}", again.stderr);
+}
+
+/// As a service manager does. The old processes may still be dying then.
+#[test]
+#[ignore = "needs root; use `make test-sandbox`"]
+fn starts_again_right_after_a_crash() {
+    let mut container = Container::new("restart");
+    container.profile["cgroup"]["memory_max"] = json!("1G");
+    container.profile["cgroup"]["cpus"] = json!(null);
+    // Without this, the host user is looked for as well.
+    let user = container.profile["user"].as_object_mut().unwrap();
+    let with_host_user = user.clone();
+    user.remove("host_uid");
+    user.remove("host_gid");
+    let without_host_user = user.clone();
+    for user in [with_host_user, without_host_user] {
+        container.profile["user"] = json!(user);
+        // Freeing a lot of memory takes time. This never finds the end of the line,
+        // so it keeps everything.
+        let child = container.start("run", &[], &["/usr/bin/tail", "-n1", "/dev/zero"]);
+        let used = || fs::read_to_string(container.cgroup().join("memory.current")).unwrap();
+        wait_until("the memory to be used", || used().trim().parse::<u64>().unwrap() > 500 << 20);
+        child.crash();
+        let again = container.run(&["/bin/true"]);
+        assert_eq!(again.code, 0, "{}", again.stderr);
+    }
 }
 
 #[test]
