@@ -22,11 +22,11 @@ ls: cannot open directory '.': Operation not permitted
 exit
 sietch: there were violations; see: journalctl SIETCH_ID=e1890bf1-9cf5-4c18-a4d9-e232f87cda93
 journalctl SIETCH_ID=e1890bf1-9cf5-4c18-a4d9-e232f87cda93
-Dec 30 15:49:32 arrakeen sietch[3348]: started arch-web as e1890bf1-9cf5-4c18-a4d9-e23>
-Dec 30 15:49:32 arrakeen sietch[3349]: seccomp: denied: syscall setfsuid (pid 3394, ba>
-Dec 30 15:49:32 arrakeen sietch[3349]: seccomp: denied: syscall setfsgid (pid 3394, ba>
-Dec 30 15:49:32 arrakeen sietch[3349]: seccomp: denied: syscall setfsuid (pid 3394, ba>
-Dec 30 15:49:32 arrakeen sietch[3349]: seccomp: denied: syscall setfsgid (pid 3394, ba>
+Dec 30 15:49:32 arrakeen sietch[3348]: started arch-web as e1890bf1-9cf5-4c18-a4d9-e232f87cda93
+Dec 30 15:49:32 arrakeen sietch[3349]: seccomp: denied: syscall setfsuid (pid 3394, bash)
+Dec 30 15:49:32 arrakeen sietch[3349]: seccomp: denied: syscall setfsgid (pid 3394, bash)
+Dec 30 15:49:32 arrakeen sietch[3349]: seccomp: denied: syscall setfsuid (pid 3394, bash)
+Dec 30 15:49:32 arrakeen sietch[3349]: seccomp: denied: syscall setfsgid (pid 3394, bash)
 Dec 30 15:49:33 arrakeen sietch[3349]: seccomp: denied: syscall prctl (pid 3396, ls)
 Dec 30 15:49:33 arrakeen sietch[3349]: seccomp: denied: syscall prctl (pid 3396, ls)
 Dec 30 15:49:33 arrakeen sietch[3349]: seccomp: denied: syscall prctl (pid 3396, ls)
@@ -35,7 +35,6 @@ Dec 30 15:49:33 arrakeen sietch[3349]: seccomp: denied: syscall prctl (pid 3396,
 Dec 30 15:49:36 arrakeen sietch[3349]: ebpf: denied: read /var (pid 3399, ls)
 Dec 30 15:49:42 arrakeen sietch[3349]: seccomp: denied: syscall prctl: 7 more times
 Dec 30 15:49:43 arrakeen sietch[3349]: seccomp: denied: syscall chown (pid 3394, bash)
-Dec 30 15:49:43 arrakeen sietch[3348]: arch-web stopped with exit code 2
 ```
 
 ## Documentation
