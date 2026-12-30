@@ -1575,6 +1575,45 @@ fn moving_files_does_not_make_them_readable() {
 
 #[test]
 #[ignore = "needs root; use `make test-sandbox`"]
+fn reading_does_not_allow_truncating() {
+    let mut container = Container::new("truncate");
+    container.with_programs();
+    let data = container.dir.join("data");
+    fs::create_dir(&data).unwrap();
+    // As root, map_owner is not possible. So make them writable for everyone.
+    for name in ["read", "write"] {
+        fs::write(data.join(name), "data").unwrap();
+        fs::set_permissions(data.join(name), fs::Permissions::from_mode(0o666)).unwrap();
+    }
+    container.add(
+        "/mounts",
+        json!([{ "type": "bind", "source": data, "target": "/data", "read_only": false }]),
+    );
+    container.add("/filesystem/read", json!(["/data/**"]));
+    // Landlock then allows it for the whole mount, so this is up to eBPF.
+    container.add("/filesystem/write", json!(["/data/write"]));
+    let program = ["/opt/truncate", "/data/read", "/data/write"];
+    for landlock in ["auto", "off"] {
+        fs::write(data.join("write"), "data").unwrap();
+        container.profile["landlock"] = json!(landlock);
+        let result = container.run(&program);
+        let expected = "/data/read: EPERM\n/data/write: emptied\n";
+        assert_eq!(result.stdout, expected, "{landlock}: {}", result.stderr);
+        assert_eq!(fs::read(data.join("read")).unwrap(), b"data");
+        assert_eq!(fs::read(data.join("write")).unwrap(), b"");
+        let logged = "ebpf: denied: write /data/read (pid ";
+        assert_eq!(result.stderr.matches(logged).count(), 1, "{}", result.stderr);
+    }
+
+    // A dry run notices that it needs more than reading.
+    container.profile["filesystem"]["write"] = json!([]);
+    container.learn(&program);
+    let rules = container.profile["filesystem"]["write"].to_string();
+    assert!(rules.contains("/data/read") && rules.contains("/data/write"), "{rules}");
+}
+
+#[test]
+#[ignore = "needs root; use `make test-sandbox`"]
 fn verdicts_do_not_mix_under_load() {
     let mut container = Container::new("race");
     container.with_programs();

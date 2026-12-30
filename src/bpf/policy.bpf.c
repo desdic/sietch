@@ -34,6 +34,7 @@ char LICENSE[] SEC("license") = "GPL";
 #define VM_EXEC 4
 #define KEY_SIZE 256
 #define EXEC_OPEN 0x20 // __FMODE_EXEC, which user space cannot set
+#define O_TRUNC 01000
 #define FMODE_READ 1
 #define FMODE_WRITE 2
 #define SIGKILL 9
@@ -632,6 +633,10 @@ static __always_inline int check_open(struct file *file, bool early)
 			need |= OP_READ;
 		}
 		if (file->f_mode & FMODE_WRITE) {
+			need |= OP_WRITE;
+		}
+		// Empties the file, even if it is only opened for reading.
+		if (file->f_flags & O_TRUNC) {
 			need |= OP_WRITE;
 		}
 	}
