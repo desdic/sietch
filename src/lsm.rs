@@ -570,7 +570,7 @@ unsafe extern "C" fn print_event(context: *mut c_void, data: *mut c_void, size: 
 }
 
 /// One use of a file, address or socket: struct record in policy.bpf.c.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Access {
     pub op: u32,
     pub family: u16,

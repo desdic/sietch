@@ -495,7 +495,34 @@ fn dies_with_sietch_and_can_start_again() {
 
     child.crash();
     wait_until("the program to die", || !is_running(&sleeper.join("\0")));
-    assert_eq!(container.run(&["/bin/true"]).code, 0);
+    let again = container.run(&["/bin/true"]);
+    assert_eq!(again.code, 0, "{}", again.stderr);
+}
+
+/// As a service manager does. The old processes may still be dying then.
+#[test]
+#[ignore = "needs root; use `make test-sandbox`"]
+fn starts_again_right_after_a_crash() {
+    let mut container = Container::new("restart");
+    container.profile["cgroup"]["memory_max"] = json!("1G");
+    container.profile["cgroup"]["cpus"] = json!(null);
+    // Without this, the host user is looked for as well.
+    let user = container.profile["user"].as_object_mut().unwrap();
+    let with_host_user = user.clone();
+    user.remove("host_uid");
+    user.remove("host_gid");
+    let without_host_user = user.clone();
+    for user in [with_host_user, without_host_user] {
+        container.profile["user"] = json!(user);
+        // Freeing a lot of memory takes time. This never finds the end of the line,
+        // so it keeps everything.
+        let child = container.start("run", &[], &["/usr/bin/tail", "-n1", "/dev/zero"]);
+        let used = || fs::read_to_string(container.cgroup().join("memory.current")).unwrap();
+        wait_until("the memory to be used", || used().trim().parse::<u64>().unwrap() > 500 << 20);
+        child.crash();
+        let again = container.run(&["/bin/true"]);
+        assert_eq!(again.code, 0, "{}", again.stderr);
+    }
 }
 
 #[test]
@@ -739,8 +766,9 @@ fn blocks_writable_and_executable_memory() {
         ]),
     );
     container.add("/filesystem/read", json!(["/run/**", "/mnt/**"]));
-    // Too broad, but the library is on a read-only mount.
+    // Too broad, but the library has an exec rule.
     container.add("/filesystem/write", json!(["/run/**", "/mnt/**"]));
+    container.add("/filesystem/exec", json!(["/mnt/**"]));
     let result = container.run(&["/opt/memory"]);
     let blocked = "both EPERM\ndata worked\ndata-to-code EPERM\ndata-to-both EPERM\n\
                    read-only worked\nread-only-to-code EPERM\ncode worked\n\
@@ -1045,7 +1073,9 @@ fn in_terminal(command: &str, input: &[(&str, &str)]) -> String {
     }
     let _ = script.kill();
     script.wait().unwrap();
-    output
+    // The terminal shows this for Ctrl-C, before or after what the program prints
+    // because of it.
+    output.replace("^C", "")
 }
 
 #[test]
@@ -1084,7 +1114,6 @@ fn has_its_own_terminal() {
         &[("out", "\x03")],
     );
     assert!(output.contains("piped"), "{output}");
-    // The terminal shows "^C" in front of it.
     assert!(output.contains("code=130"), "{output}");
 
     // Without any streams, /dev/tty must not lead to the user's terminal.
@@ -1547,7 +1576,6 @@ fn file_rules_cannot_be_bypassed() {
             (true, "rm /w/ok/l"),
             (true, "test -x /opt/race"),
             (false, "/opt/race"),
-            (false, "/lib/ld-musl-*.so.1 /opt/race"),
             (true, "echo x | cat /proc/self/fd/0"),
             // Paths longer than a rule can be.
             (true, "d=/w/ok/$(printf %0200d 1)/$(printf %0200d 2); mkdir -p $d && echo x > $d/f"),
@@ -1730,6 +1758,45 @@ fn setuid_files_cannot_be_made() {
     let learned = container.learn(&["/opt/setid", "/tmp"]);
     let warning = "setuid and setgid files are always refused: /tmp/plain";
     assert!(learned.stderr.contains(warning), "{}", learned.stderr);
+}
+
+#[test]
+#[ignore = "needs root; use `make test-sandbox`"]
+fn code_needs_an_exec_rule() {
+    let mut container = Container::new("code");
+    let data = container.dir.join("data");
+    fs::create_dir(&data).unwrap();
+    // The loader only starts dynamic programs.
+    let program = format!("{PROJECT}/rootfs/test/usr/bin/getconf");
+    fs::copy(program, data.join("getconf")).unwrap();
+    container.add(
+        "/mounts",
+        json!([{ "type": "bind", "source": data, "target": "/data", "noexec": false }]),
+    );
+    container.add("/filesystem/read", json!(["/data/**"]));
+    let page_size = "/data/getconf PAGE_SIZE";
+    let with_loader = "/lib/ld-musl-*.so.1 /data/getconf PAGE_SIZE";
+    let refused = "ebpf: denied: exec /data/getconf (pid ";
+
+    for allow_write_exec in [false, true] {
+        container.profile["allow_write_exec_memory"] = json!(allow_write_exec);
+        for script in [page_size, with_loader] {
+            let result = container.shell(script);
+            assert_eq!(result.stdout, "", "{script}");
+            assert!(result.stderr.contains(refused), "{script}: {}", result.stderr);
+        }
+    }
+
+    // A dry run makes the rule, and does not ask for more than that.
+    container.profile["allow_write_exec_memory"] = json!(false);
+    let learned = container.learn(&["/bin/sh", "-c", with_loader]);
+    assert_eq!(container.profile["allow_write_exec_memory"], json!(false), "{}", learned.stderr);
+    let rules = container.profile["filesystem"]["exec"].as_array().unwrap();
+    assert!(rules.contains(&json!("/data/getconf")), "{rules:?}");
+    for script in [page_size, with_loader] {
+        let result = container.shell(script);
+        assert_eq!((result.stdout.as_str(), result.stderr.as_str()), ("4096\n", ""), "{script}");
+    }
 }
 
 #[test]

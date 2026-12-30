@@ -5,6 +5,6 @@
   },
   "filesystem": {
     "read": ["/bin/**", "/sbin/**", "/lib/**", "/usr/**"],
-    "exec": ["/bin/**", "/sbin/**", "/usr/bin/**", "/usr/sbin/**", "/lib/**"]
+    "exec": ["/bin/**", "/sbin/**", "/usr/bin/**", "/usr/sbin/**", "/lib/**", "/usr/lib/**"]
   }
 }

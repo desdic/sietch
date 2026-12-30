@@ -28,7 +28,8 @@
     ],
     "write": ["/dev/null", "/tmp/**"],
     "exec": [
-      "/bin/busybox", "/lib/**", "/usr/local/bin/start", "/usr/sbin/httpd", "/usr/sbin/php-fpm84"
+      "/bin/busybox", "/lib/**", "/usr/lib/**", "/usr/local/bin/start", "/usr/sbin/httpd",
+      "/usr/sbin/php-fpm84"
     ]
   },
   "network": {

@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context, Result};
 use nix::unistd::Pid;
@@ -14,6 +14,7 @@ use crate::{config, warn};
 
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 const CPU_PERIOD_US: u64 = 100_000;
+const MAX_DYING: Duration = Duration::from_secs(5);
 
 pub struct Cgroup {
     path: PathBuf,
@@ -48,12 +49,12 @@ impl Cgroup {
 
         let path = parent.join(name);
         // Clears a leftover from a crash. The kernel refuses if it is in use.
-        match fs::remove_dir(&path) {
+        retry_while_dying(|| match fs::remove_dir(&path) {
             Err(e) if e.kind() != ErrorKind::NotFound => {
                 bail!("cgroup {} is in use; is '{name}' already running? ({e})", path.display())
             }
-            _ => {}
-        }
+            _ => Ok(()),
+        })?;
         fs::create_dir(&path)
             .with_context(|| format!("cannot create cgroup {}", path.display()))?;
 
@@ -94,6 +95,20 @@ impl Drop for Cgroup {
             sleep(Duration::from_millis(10));
         }
         warn(format_args!("could not remove cgroup {}", self.path.display()));
+    }
+}
+
+/// If sietch was killed, the kernel kills the container as well, but its
+/// processes need a moment to go, and longer the more memory they used. So what
+/// looks like a running container may be gone soon.
+pub fn retry_while_dying(check: impl Fn() -> Result<()>) -> Result<()> {
+    let start = Instant::now();
+    loop {
+        let result = check();
+        if result.is_ok() || start.elapsed() > MAX_DYING {
+            return result;
+        }
+        sleep(Duration::from_millis(20));
     }
 }
 
