@@ -24,7 +24,6 @@ char LICENSE[] SEC("license") = "GPL";
 #define NAME_SIZE 256
 #define MAX_DEPTH 64
 #define DELETED " (deleted)"
-// The longest key an LPM trie supports. Longer paths match on their start.
 #define S_IFMT 0170000
 #define S_IFDIR 0040000
 #define S_SETID 06000 // setuid and setgid
@@ -34,6 +33,7 @@ char LICENSE[] SEC("license") = "GPL";
 #define PROT_WRITE 2
 #define PROT_EXEC 4
 #define VM_EXEC 4
+// The longest key an LPM trie supports. Longer paths match on their start.
 #define KEY_SIZE 256
 #define EXEC_OPEN 0x20 // __FMODE_EXEC, which user space cannot set
 #define O_TRUNC 01000
