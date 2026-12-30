@@ -10,7 +10,7 @@ Needs root, Docker, clang, and Linux 6.8 or newer with the BPF LSM; see [all req
 
 ```sh
 make build
-make rootfs
+make rootfs-arch
 sudo ./target/release/sietch run --config ./examples/arch-web.json
 [arch@arch-web /]$ ls
 bin   dev  home  lib64  opt   root  sbin  sys  usr
