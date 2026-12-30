@@ -27,6 +27,7 @@ char LICENSE[] SEC("license") = "GPL";
 // The longest key an LPM trie supports. Longer paths match on their start.
 #define S_IFMT 0170000
 #define S_IFDIR 0040000
+#define S_SETID 06000 // setuid and setgid
 #define RENAME_EXCHANGE 2
 #define MNT_READONLY 0x40
 #define PROC_SUPER_MAGIC 0x9fa0
@@ -122,6 +123,7 @@ enum op {
 	OP_MEMORY = 4096,
 	// Only in dry runs: a file that could be written was mapped as code.
 	OP_MAPPED = 8192,
+	OP_SETID = 16384,
 };
 
 // The egress firewall keeps its rules in `addresses` too. In place of an
@@ -657,6 +659,22 @@ static __always_inline int check_entry(const struct path *dir, struct dentry *de
 	return check_entry_from(dir, dentry, KFUNC_OR_HELPER);
 }
 
+// Outside of the container, such a file would run as its owner, which can be a
+// user of the host. In here it has no use, because of no_new_privs. Goes after
+// a check that leaves the path in the scratch memory.
+static __always_inline int check_setid(unsigned short mode)
+{
+	struct scratch *s;
+
+	if (!(mode & S_SETID)) {
+		return 0;
+	}
+
+	s = get_scratch();
+
+	return violation(OP_SETID, s ? s->path : NULL, NULL);
+}
+
 static __always_inline int check_open(struct file *file, bool early)
 {
 	__u32 need = 0;
@@ -697,9 +715,21 @@ int BPF_PROG(path_truncate, const struct path *path)
 }
 
 SEC("lsm/path_chmod")
-int BPF_PROG(path_chmod, const struct path *path)
+int BPF_PROG(path_chmod, const struct path *path, unsigned short mode)
 {
-	return contained() ? check_path(path, OP_WRITE) : 0;
+	int verdict;
+
+	if (!contained()) {
+		return 0;
+	}
+
+	verdict = check_path(path, OP_WRITE);
+	// On directories, setgid only decides about the group of new files.
+	if (verdict || (BPF_CORE_READ(path, dentry, d_inode, i_mode) & S_IFMT) == S_IFDIR) {
+		return verdict;
+	}
+
+	return check_setid(mode);
 }
 
 SEC("lsm/path_chown")
@@ -727,8 +757,10 @@ int BPF_PROG(path_mkdir, const struct path *dir, struct dentry *dentry)
 }
 
 SEC("lsm/path_mknod")
-int BPF_PROG(path_mknod, const struct path *dir, struct dentry *dentry)
+int BPF_PROG(path_mknod, const struct path *dir, struct dentry *dentry, unsigned short mode)
 {
+	int verdict;
+
 	if (!contained()) {
 		return 0;
 	}
@@ -739,7 +771,9 @@ int BPF_PROG(path_mknod, const struct path *dir, struct dentry *dentry)
 		return 0;
 	}
 
-	return check_entry_from(dir, dentry, KFUNC_OR_WALK);
+	verdict = check_entry_from(dir, dentry, KFUNC_OR_WALK);
+
+	return verdict ? verdict : check_setid(mode);
 }
 
 SEC("lsm/path_symlink")

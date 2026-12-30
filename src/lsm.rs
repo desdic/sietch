@@ -62,6 +62,7 @@ const OP_EGRESS: u32 = 1024;
 const OP_SYSCALL: u32 = 2048;
 pub const OP_MEMORY: u32 = 4096;
 pub const OP_MAPPED: u32 = 8192;
+pub const OP_SETID: u32 = 16384;
 const EGRESS_ALLOW: u16 = 0x4000;
 const EGRESS_DENY: u16 = 0x8000;
 /// Never sent to the kernel: removes all other operations.
@@ -694,6 +695,7 @@ impl std::fmt::Display for Access {
             (OP_CONNECT, "connect to"),
             (OP_BIND, "bind"),
             (OP_LINK, "hard link"),
+            (OP_SETID, "setuid or setgid file"),
             (OP_SOCKET, "socket of family"),
             (OP_UNIX, "Unix socket of another container or the host"),
         ];

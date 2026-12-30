@@ -1698,6 +1698,41 @@ fn rules_still_apply_to_replaced_files() {
 
 #[test]
 #[ignore = "needs root; use `make test-sandbox`"]
+fn setuid_files_cannot_be_made() {
+    let mut container = Container::new("setid");
+    container.with_programs().add("/seccomp/syscalls", json!(["mknod", "mknodat"]));
+    let data = container.dir.join("data");
+    fs::create_dir(&data).unwrap();
+    // On the host, a setuid file of this user would run as them.
+    chown(&data, Some(1000), Some(1000)).unwrap();
+    container.add(
+        "/mounts",
+        json!([{ "type": "bind", "source": data, "target": "/data", "map_owner": true,
+                 "read_only": false }]),
+    );
+    container.add("/filesystem/read", json!(["/data/**"]));
+    container.add("/filesystem/write", json!(["/data/**"]));
+    let result = container.run(&["/opt/setid", "/data"]);
+    let expected = "chmod 755: worked\nchmod 4755: EPERM\nchmod 2755: EPERM\n\
+                    fchmod 4755: EPERM\ncreate 4755: EPERM\ncreate 2755: EPERM\n\
+                    mknod 4755: EPERM\ndirectory: worked\nchmod 2755 directory: worked\n";
+    assert_eq!(result.stdout, expected, "{}", result.stderr);
+    for logged in ["setuid or setgid file /data/plain", "setuid or setgid file /data/created"] {
+        assert!(result.stderr.contains(&format!("ebpf: denied: {logged} (pid ")), "{}", result.stderr);
+    }
+    for entry in fs::read_dir(&data).unwrap() {
+        let metadata = entry.unwrap().metadata().unwrap();
+        assert!(metadata.is_dir() || metadata.mode() & 0o6000 == 0);
+    }
+
+    // A dry run cannot make a rule for it, but says so.
+    let learned = container.learn(&["/opt/setid", "/tmp"]);
+    let warning = "setuid and setgid files are always refused: /tmp/plain";
+    assert!(learned.stderr.contains(warning), "{}", learned.stderr);
+}
+
+#[test]
+#[ignore = "needs root; use `make test-sandbox`"]
 fn verdicts_do_not_mix_under_load() {
     let mut container = Container::new("race");
     container.with_programs();
