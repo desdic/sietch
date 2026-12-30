@@ -23,17 +23,20 @@ char LICENSE[] SEC("license") = "GPL";
 #define PATH_MAX 4096
 #define NAME_SIZE 256
 #define MAX_DEPTH 64
-// The longest key an LPM trie supports. Longer paths match on their start.
+#define DELETED " (deleted)"
 #define S_IFMT 0170000
 #define S_IFDIR 0040000
+#define S_SETID 06000 // setuid and setgid
 #define RENAME_EXCHANGE 2
 #define MNT_READONLY 0x40
 #define PROC_SUPER_MAGIC 0x9fa0
 #define PROT_WRITE 2
 #define PROT_EXEC 4
 #define VM_EXEC 4
+// The longest key an LPM trie supports. Longer paths match on their start.
 #define KEY_SIZE 256
 #define EXEC_OPEN 0x20 // __FMODE_EXEC, which user space cannot set
+#define O_TRUNC 01000
 #define FMODE_READ 1
 #define FMODE_WRITE 2
 #define SIGKILL 9
@@ -44,6 +47,7 @@ char LICENSE[] SEC("license") = "GPL";
 #define AF_INET6 10
 #define SOCK_STREAM 1
 #define SOCK_DGRAM 2
+#define IPPROTO_UDP 17
 #define SIN_LEN 16
 #define SIN6_LEN 24
 
@@ -51,10 +55,12 @@ char LICENSE[] SEC("license") = "GPL";
 #define KERNEL __attribute__((preserve_access_index))
 // clang-format off
 struct qstr { const unsigned char *name; } KERNEL;
+struct hlist_bl_node { struct hlist_bl_node **pprev; } KERNEL;
 struct vm_area_struct { unsigned long vm_flags; } KERNEL;
 struct super_block { unsigned long s_magic; } KERNEL;
 struct inode { unsigned short i_mode; unsigned int i_nlink; } KERNEL;
 struct dentry {
+	struct hlist_bl_node d_hash;
 	struct qstr d_name;
 	struct super_block *d_sb;
 	struct dentry *d_parent;
@@ -79,7 +85,11 @@ struct sock_common {
 	__u16 skc_num;
 	struct in6_addr skc_v6_rcv_saddr;
 } KERNEL;
-struct sock { struct sock_common __sk_common; struct sock_cgroup_data sk_cgrp_data; } KERNEL;
+struct sock {
+	struct sock_common __sk_common;
+	__u16 sk_protocol;
+	struct sock_cgroup_data sk_cgrp_data;
+} KERNEL;
 struct socket { struct sock *sk; } KERNEL;
 struct msghdr { void *msg_name; int msg_namelen; } KERNEL;
 struct thread_info { __u32 status; } KERNEL;
@@ -113,6 +123,7 @@ enum op {
 	OP_MEMORY = 4096,
 	// Only in dry runs: a file that could be written was mapped as code.
 	OP_MAPPED = 8192,
+	OP_SETID = 16384,
 };
 
 // The egress firewall keeps its rules in `addresses` too. In place of an
@@ -329,6 +340,38 @@ static __always_inline __u32 allowed_ops(struct scratch *s, __u32 len)
 	return ops ? *ops : 0;
 }
 
+// The same for s->path, which get_path made from this path. The kernel adds
+// DELETED to it if the file was deleted or replaced while something still refers
+// to it. The rules for its name then still apply.
+static __always_inline __u32 allowed_ops_for(const struct path *path, struct scratch *s, __u32 len)
+{
+	char ending[sizeof(DELETED)];
+	__u32 end = len - sizeof(DELETED); // both include the NUL
+	__u32 ops;
+
+	// A name can also end like this by itself, so check that it is gone.
+	if (len <= sizeof(DELETED) || BPF_CORE_READ(path, dentry, d_hash.pprev)) {
+		return allowed_ops(s, len);
+	}
+
+	if (end >= PATH_MAX) {
+		return 0; // cannot happen, but the verifier does not know that
+	}
+	// Keeps the compiler from using it before the check, which the verifier of
+	// Linux 6.8 does not understand.
+	barrier_var(end);
+	if (bpf_probe_read_kernel(ending, sizeof(ending), &s->path[end]) ||
+	    __builtin_memcmp(ending, DELETED, sizeof(DELETED))) {
+		return allowed_ops(s, len);
+	}
+
+	s->path[end] = 0;
+	ops = allowed_ops(s, end + 1);
+	s->path[end] = DELETED[0]; // for the log, and for dry runs
+
+	return ops;
+}
+
 // Where a program gets its paths from.
 enum source {
 	KFUNC_OR_HELPER,
@@ -492,7 +535,7 @@ static __always_inline int check_path_in(const struct path *path, __u32 need, bo
 		return 0;
 	}
 
-	missing = need & ~allowed_ops(s, len);
+	missing = need & ~allowed_ops_for(path, s, len);
 
 	return missing ? violation(missing, s->path, NULL) : 0;
 }
@@ -616,6 +659,22 @@ static __always_inline int check_entry(const struct path *dir, struct dentry *de
 	return check_entry_from(dir, dentry, KFUNC_OR_HELPER);
 }
 
+// Outside of the container, such a file would run as its owner, which can be a
+// user of the host. In here it has no use, because of no_new_privs. Goes after
+// a check that leaves the path in the scratch memory.
+static __always_inline int check_setid(unsigned short mode)
+{
+	struct scratch *s;
+
+	if (!(mode & S_SETID)) {
+		return 0;
+	}
+
+	s = get_scratch();
+
+	return violation(OP_SETID, s ? s->path : NULL, NULL);
+}
+
 static __always_inline int check_open(struct file *file, bool early)
 {
 	__u32 need = 0;
@@ -632,6 +691,10 @@ static __always_inline int check_open(struct file *file, bool early)
 			need |= OP_READ;
 		}
 		if (file->f_mode & FMODE_WRITE) {
+			need |= OP_WRITE;
+		}
+		// Empties the file, even if it is only opened for reading.
+		if (file->f_flags & O_TRUNC) {
 			need |= OP_WRITE;
 		}
 	}
@@ -652,9 +715,21 @@ int BPF_PROG(path_truncate, const struct path *path)
 }
 
 SEC("lsm/path_chmod")
-int BPF_PROG(path_chmod, const struct path *path)
+int BPF_PROG(path_chmod, const struct path *path, unsigned short mode)
 {
-	return contained() ? check_path(path, OP_WRITE) : 0;
+	int verdict;
+
+	if (!contained()) {
+		return 0;
+	}
+
+	verdict = check_path(path, OP_WRITE);
+	// On directories, setgid only decides about the group of new files.
+	if (verdict || (BPF_CORE_READ(path, dentry, d_inode, i_mode) & S_IFMT) == S_IFDIR) {
+		return verdict;
+	}
+
+	return check_setid(mode);
 }
 
 SEC("lsm/path_chown")
@@ -682,8 +757,10 @@ int BPF_PROG(path_mkdir, const struct path *dir, struct dentry *dentry)
 }
 
 SEC("lsm/path_mknod")
-int BPF_PROG(path_mknod, const struct path *dir, struct dentry *dentry)
+int BPF_PROG(path_mknod, const struct path *dir, struct dentry *dentry, unsigned short mode)
 {
+	int verdict;
+
 	if (!contained()) {
 		return 0;
 	}
@@ -694,7 +771,9 @@ int BPF_PROG(path_mknod, const struct path *dir, struct dentry *dentry)
 		return 0;
 	}
 
-	return check_entry_from(dir, dentry, KFUNC_OR_WALK);
+	verdict = check_entry_from(dir, dentry, KFUNC_OR_WALK);
+
+	return verdict ? verdict : check_setid(mode);
 }
 
 SEC("lsm/path_symlink")
@@ -792,7 +871,7 @@ static __always_inline int check_mapped_file(struct file *file)
 		return violation(OP_MEMORY, NULL, NULL);
 	}
 
-	ops = allowed_ops(s, len);
+	ops = allowed_ops_for(&file->f_path, s, len);
 	// It may run its own programs from there, so this would not stop anything.
 	if (ops & OP_EXEC) {
 		return 0;
@@ -845,6 +924,24 @@ int BPF_PROG(file_mprotect, struct vm_area_struct *area, unsigned long asked, un
 
 // ---- Network ---------------------------------------------------------------
 
+// Remote ends that contacted a port the container may bind, and so may get
+// replies.
+struct flow {
+	__u16 family;
+	__u8 protocol;
+	__u8 unused;
+	__u16 local_port;
+	__u16 remote_port;
+	__u8 remote[16];
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 16384);
+	__type(key, struct flow);
+	__type(value, __u32);
+} flows SEC(".maps");
+
 static __always_inline int check_address(struct addr_key *key)
 {
 	__u16 port = key->port;
@@ -880,7 +977,28 @@ static __always_inline void normalize(struct addr_key *key)
 	}
 }
 
-static __always_inline int check_sockaddr(const void *address, int len, __u16 op)
+// Whether this goes to a client, from the port that it contacted. Only for UDP:
+// answers over TCP use the connection that the client made.
+static __always_inline bool is_answer(struct socket *sock, const struct addr_key *to)
+{
+	struct flow flow = {
+		.family = to->family,
+		.protocol = IPPROTO_UDP,
+		.local_port = BPF_CORE_READ(sock, sk, __sk_common.skc_num),
+		.remote_port = to->port,
+	};
+
+	if (BPF_CORE_READ(sock, sk, sk_protocol) != IPPROTO_UDP) {
+		return false;
+	}
+
+	__builtin_memcpy(flow.remote, to->addr, sizeof(flow.remote));
+
+	return bpf_map_lookup_elem(&flows, &flow);
+}
+
+static __always_inline int check_sockaddr(struct socket *sock, const void *address, int len,
+					  __u16 op)
 {
 	struct addr_key key = { .op = op };
 	__u8 raw[SIN6_LEN] = {};
@@ -918,6 +1036,9 @@ static __always_inline int check_sockaddr(const void *address, int len, __u16 op
 	}
 
 	normalize(&key);
+	if (op == OP_CONNECT && is_answer(sock, &key)) {
+		return 0;
+	}
 
 	return check_address(&key);
 }
@@ -984,7 +1105,7 @@ int BPF_PROG(socket_connect, struct socket *sock, struct sockaddr *address, int 
 		return 0; // disconnects
 	}
 
-	return check_sockaddr(address, addrlen, OP_CONNECT);
+	return check_sockaddr(sock, address, addrlen, OP_CONNECT);
 }
 
 SEC("lsm/socket_bind")
@@ -994,7 +1115,7 @@ int BPF_PROG(socket_bind, struct socket *sock, struct sockaddr *address, int add
 		return 0;
 	}
 
-	return check_sockaddr(address, addrlen, OP_BIND);
+	return check_sockaddr(sock, address, addrlen, OP_BIND);
 }
 
 // Listening without bind picks a port by itself, so check the actual address.
@@ -1037,7 +1158,7 @@ int BPF_PROG(socket_sendmsg, struct socket *sock, struct msghdr *msg, int size)
 
 	name = msg->msg_name;
 
-	return name ? check_sockaddr(name, msg->msg_namelen, OP_CONNECT) : 0;
+	return name ? check_sockaddr(sock, name, msg->msg_namelen, OP_CONNECT) : 0;
 }
 
 // The host's network namespace is shared, and with it the host's abstract
@@ -1106,7 +1227,6 @@ int BPF_PROG(early_unix_send, struct socket *sock, struct socket *other)
 #define ETH_P_IPV6 0x86dd
 #define IPPROTO_ICMP 1
 #define IPPROTO_TCP 6
-#define IPPROTO_UDP 17
 #define IPPROTO_ICMPV6 58
 #define LOOPBACK_IFINDEX 1
 
@@ -1118,24 +1238,6 @@ struct packet {
 	__u8 source[16];
 	__u8 dest[16];
 };
-
-// Remote ends that contacted a port the container may bind, and so may get
-// replies.
-struct flow {
-	__u16 family;
-	__u8 protocol;
-	__u8 unused;
-	__u16 local_port;
-	__u16 remote_port;
-	__u8 remote[16];
-};
-
-struct {
-	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, 16384);
-	__type(key, struct flow);
-	__type(value, __u32);
-} flows SEC(".maps");
 
 // Returns false for anything whose real destination may not be what it seems.
 static __always_inline bool parse(struct __sk_buff *skb, struct packet *packet)
@@ -1250,7 +1352,10 @@ int firewall_ingress(struct __sk_buff *skb)
 	flow.local_port = p.dest_port;
 	flow.remote_port = p.source_port;
 	__builtin_memcpy(flow.remote, p.source, sizeof(flow.remote));
-	if (!bpf_map_lookup_elem(&flows, &flow) && may_bind(&p)) {
+	// A dry run has no rules yet. What the program contacted first is recorded
+	// before the answer arrives here.
+	if (!bpf_map_lookup_elem(&flows, &flow) &&
+	    (config.on_violation == RECORD || may_bind(&p))) {
 		bpf_map_update_elem(&flows, &flow, &one, BPF_ANY);
 	}
 

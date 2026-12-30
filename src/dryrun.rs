@@ -9,7 +9,7 @@ use libseccomp::ScmpSyscall;
 use crate::config::{AddressRule, Filesystem, Network, Profile, Subnet};
 use crate::log;
 use crate::lsm::{
-    Access, OP_BIND, OP_CONNECT, OP_ENTRY, OP_EXEC, OP_LINK, OP_MAPPED, OP_MEMORY, OP_READ, OP_SOCKET, OP_UNIX, OP_WRITE,
+    Access, OP_BIND, OP_CONNECT, OP_ENTRY, OP_EXEC, OP_LINK, OP_MAPPED, OP_MEMORY, OP_READ, OP_SETID, OP_SOCKET, OP_UNIX, OP_WRITE,
 };
 
 /// Needed to start and stop, or used by the kernel after a signal, so a dry
@@ -88,6 +88,9 @@ fn warn(recording: &Recording, network: &Network) {
     }
     for link in used(OP_LINK) {
         log(format_args!("warning: hard links are always refused: {}", link.path));
+    }
+    for file in used(OP_SETID) {
+        log(format_args!("warning: setuid and setgid files are always refused: {}", file.path));
     }
     for socket in used(OP_SOCKET) {
         if !socket.is_supported_socket() {

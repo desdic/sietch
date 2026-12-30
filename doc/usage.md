@@ -6,6 +6,7 @@ Needs Linux 6.8 or newer, such as in Ubuntu 24.04, with `bpf` in the active LSMs
 make build
 make test                         # unit tests
 make test-sandbox                 # runs real containers; uses sudo and Docker
+make test-vm                      # the same in a virtual machine with Ubuntu's kernel; uses Docker
 make rootfs                       # builds examples/images/alpine.Dockerfile into rootfs/example
 ./target/release/sietch check --config examples/alpine.json
 ./target/release/sietch check --config examples/alpine.json --print   # the complete profile

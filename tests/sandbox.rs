@@ -1076,9 +1076,10 @@ fn has_its_own_terminal() {
     assert_eq!(settings.len(), 2, "{output}");
     assert_eq!(settings[0], settings[1], "the terminal was not restored");
 
-    // Only the output is a terminal, and Ctrl-C still works.
+    // Only the output is a terminal, and Ctrl-C still works. It reaches the shell
+    // around it as well, and dash would quit without the trap.
     let output = in_terminal(
-        &format!("echo piped | {run} -- /bin/sh -c 'cat; test -t 1 && echo out; sleep 60'; \
+        &format!("trap : INT; echo piped | {run} -- /bin/sh -c 'cat; test -t 1 && echo out; sleep 60'; \
                   echo code=$?"),
         &[("out", "\x03")],
     );
@@ -1571,6 +1572,164 @@ fn moving_files_does_not_make_them_readable() {
                     exchange directories: EPERM, []\ndirectory above: EPERM, []\n\
                     allowed directory: moved, [public]\nallowed exchange: moved, [public]\n";
     assert_eq!(result.stdout, expected, "{}", result.stderr);
+}
+
+#[test]
+#[ignore = "needs root; use `make test-sandbox`"]
+fn reading_does_not_allow_truncating() {
+    let mut container = Container::new("truncate");
+    container.with_programs();
+    let data = container.dir.join("data");
+    fs::create_dir(&data).unwrap();
+    // As root, map_owner is not possible. So make them writable for everyone.
+    for name in ["read", "write"] {
+        fs::write(data.join(name), "data").unwrap();
+        fs::set_permissions(data.join(name), fs::Permissions::from_mode(0o666)).unwrap();
+    }
+    container.add(
+        "/mounts",
+        json!([{ "type": "bind", "source": data, "target": "/data", "read_only": false }]),
+    );
+    container.add("/filesystem/read", json!(["/data/**"]));
+    // Landlock then allows it for the whole mount, so this is up to eBPF.
+    container.add("/filesystem/write", json!(["/data/write"]));
+    let program = ["/opt/truncate", "/data/read", "/data/write"];
+    for landlock in ["auto", "off"] {
+        fs::write(data.join("write"), "data").unwrap();
+        container.profile["landlock"] = json!(landlock);
+        let result = container.run(&program);
+        let expected = "/data/read: EPERM\n/data/write: emptied\n";
+        assert_eq!(result.stdout, expected, "{landlock}: {}", result.stderr);
+        assert_eq!(fs::read(data.join("read")).unwrap(), b"data");
+        assert_eq!(fs::read(data.join("write")).unwrap(), b"");
+        let logged = "ebpf: denied: write /data/read (pid ";
+        assert_eq!(result.stderr.matches(logged).count(), 1, "{}", result.stderr);
+    }
+
+    // A dry run notices that it needs more than reading.
+    container.profile["filesystem"]["write"] = json!([]);
+    container.learn(&program);
+    let rules = container.profile["filesystem"]["write"].to_string();
+    assert!(rules.contains("/data/read") && rules.contains("/data/write"), "{rules}");
+}
+
+#[test]
+#[ignore = "needs root; use `make test-sandbox`"]
+fn udp_servers_can_answer() {
+    let mut container = Container::new("udp");
+    container.with_programs();
+    container.add("/seccomp/syscalls", json!(["bind", "recvfrom", "sendto"]));
+    // Returns the lengths of the answers as well.
+    let talk = |container: &Container, subcommand: &str, options: &[&str], program: &[&str]| {
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let running = container.start(subcommand, options, program);
+        // Started means that it runs, not that it listens already.
+        sleep(Duration::from_millis(500));
+        client.send_to(b"question", format!("127.0.0.1:{}", program[1])).unwrap();
+        let mut data = [0; 16];
+        let answers: Vec<usize> = (0..2).map_while(|_| client.recv(&mut data).ok()).collect();
+        (running.finish(), answers)
+    };
+    let free_port = || UdpSocket::bind("0.0.0.0:0").unwrap().local_addr().unwrap().port();
+
+    let expected = "bind: worked\nother before: EPERM\nreceive: worked\nanswer: worked\n\
+                    other after: EPERM\nfrom another port: EPERM\nconnect other: EPERM\n\
+                    connect client: worked\nsend connected: worked\n";
+    let other = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let other_port = other.local_addr().unwrap().port().to_string();
+    for (address, version) in [("0.0.0.0", None), ("::", Some("6"))] {
+        let port = free_port();
+        container.profile["network"] =
+            json!({ "mode": "host", "bind": [{ "address": address, "port": port }] });
+        let port = port.to_string();
+        let mut program = vec!["/opt/udp", &port, &other_port];
+        program.extend(version);
+        let (result, answers) = talk(&container, "run", &[], &program);
+        assert_eq!(result.stdout, expected, "{address}: {}", result.stderr);
+        assert_eq!(answers, [6, 5]);
+    }
+
+    // A dry run does not make rules for the clients.
+    container.profile["network"] = json!({ "mode": "host" });
+    let output = container.dir.join("learned.json");
+    let options = ["--output", output.to_str().unwrap()];
+    let port = free_port().to_string();
+    let (result, answers) = talk(&container, "dry-run", &options, &["/opt/udp", &port, "0"]);
+    assert_eq!(answers, [6, 5], "{}", result.stderr);
+    let learned: Value = serde_json::from_str(&fs::read_to_string(&output).unwrap()).unwrap();
+    assert_eq!(learned["network"]["connect"], json!([]));
+    assert_eq!(learned["network"]["bind"][0]["port"].to_string(), port);
+}
+
+#[test]
+#[ignore = "needs root; use `make test-sandbox`"]
+fn rules_still_apply_to_replaced_files() {
+    let mut container = Container::new("replaced");
+    container.with_programs();
+    let data = container.dir.join("data");
+    fs::create_dir_all(data.join("all")).unwrap();
+    container.add("/mounts", json!([{ "type": "bind", "source": data, "target": "/data" }]));
+    container.add("/filesystem/read", json!(["/data/all/**", "/data/one"]));
+    container.add("/filesystem/deny", json!(["/data/all/secret"]));
+    let replaced = ["all/secret", "all/other", "one"];
+    // The kernel shows replaced files with this at the end, but this one is not.
+    let misleading = "one (deleted)";
+    for name in replaced.into_iter().chain([misleading]) {
+        fs::write(data.join(name), "old").unwrap();
+    }
+    let paths: Vec<String> =
+        replaced.into_iter().chain([misleading]).map(|name| format!("/data/{name}")).collect();
+    let mut program = vec!["/opt/replaced", "/data/go"];
+    program.extend(paths.iter().map(String::as_str));
+
+    let running = container.start("run", &[], &program);
+    // Started means that it runs, not that it has the references already.
+    sleep(Duration::from_millis(500));
+    for name in replaced {
+        fs::write(data.join("new"), "new").unwrap();
+        fs::rename(data.join("new"), data.join(name)).unwrap();
+    }
+    fs::write(data.join("go"), "").unwrap();
+    let result = running.finish();
+    let expected = "/data/all/secret: EPERM\n/data/all/other: old\n/data/one: old\n\
+                    /data/one (deleted): EPERM\n";
+    assert_eq!(result.stdout, expected, "{}", result.stderr);
+}
+
+#[test]
+#[ignore = "needs root; use `make test-sandbox`"]
+fn setuid_files_cannot_be_made() {
+    let mut container = Container::new("setid");
+    container.with_programs().add("/seccomp/syscalls", json!(["mknod", "mknodat"]));
+    let data = container.dir.join("data");
+    fs::create_dir(&data).unwrap();
+    // On the host, a setuid file of this user would run as them.
+    chown(&data, Some(1000), Some(1000)).unwrap();
+    container.add(
+        "/mounts",
+        json!([{ "type": "bind", "source": data, "target": "/data", "map_owner": true,
+                 "read_only": false }]),
+    );
+    container.add("/filesystem/read", json!(["/data/**"]));
+    container.add("/filesystem/write", json!(["/data/**"]));
+    let result = container.run(&["/opt/setid", "/data"]);
+    let expected = "chmod 755: worked\nchmod 4755: EPERM\nchmod 2755: EPERM\n\
+                    fchmod 4755: EPERM\ncreate 4755: EPERM\ncreate 2755: EPERM\n\
+                    mknod 4755: EPERM\ndirectory: worked\nchmod 2755 directory: worked\n";
+    assert_eq!(result.stdout, expected, "{}", result.stderr);
+    for logged in ["setuid or setgid file /data/plain", "setuid or setgid file /data/created"] {
+        assert!(result.stderr.contains(&format!("ebpf: denied: {logged} (pid ")), "{}", result.stderr);
+    }
+    for entry in fs::read_dir(&data).unwrap() {
+        let metadata = entry.unwrap().metadata().unwrap();
+        assert!(metadata.is_dir() || metadata.mode() & 0o6000 == 0);
+    }
+
+    // A dry run cannot make a rule for it, but says so.
+    let learned = container.learn(&["/opt/setid", "/tmp"]);
+    let warning = "setuid and setgid files are always refused: /tmp/plain";
+    assert!(learned.stderr.contains(warning), "{}", learned.stderr);
 }
 
 #[test]

@@ -32,7 +32,7 @@ Anything not listed in `filesystem` or `network` is refused and logged. Some det
 
 - `exec` must also cover script interpreters and the dynamic linker, for example `/lib/**`.
 - `exec` does not stop an interpreter from running a script it can read, or a program from loading code into its own memory.
-- Creating, deleting, renaming and changing the mode or owner of a file need `write`. Hard links are always refused.
+- Creating, deleting, renaming and changing the mode or owner of a file need `write`. Hard links are always refused, and so are setuid and setgid files: on the host, those would run as their owner.
 - Moving something must not make it readable. For a directory, that includes what is in it, and it must not make that writable or executable either. A directory above a path with rules of its own cannot be renamed: with `write` for `/tmp/**` and `read` for `/tmp/app/logs/**`, `/tmp/app` stays where it is.
 - File metadata (`stat`), timestamps and extended attributes are not covered.
 - Some clients bind to a free port before they connect. They need a `bind` rule for `0.0.0.0` without a port.
