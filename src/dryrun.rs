@@ -47,7 +47,8 @@ pub fn extend_profile(profile: &mut Profile, recording: &Recording) {
     }
     profile.seccomp.syscalls = syscalls.into_iter().collect();
 
-    extend_filesystem(&mut profile.filesystem, &recording.accesses);
+    let accesses = with_exec_for_code(&profile.filesystem, &recording.accesses);
+    extend_filesystem(&mut profile.filesystem, &accesses);
     extend_network(&mut profile.network, &recording.accesses);
     let needs_memory = needs_write_exec_memory(&profile.filesystem, &recording.accesses);
     if needs_memory && !profile.allow_write_exec_memory {
@@ -61,14 +62,37 @@ pub fn extend_profile(profile: &mut Profile, recording: &Recording) {
     warn(recording, &profile.network);
 }
 
+fn has_rule(list: &[String], path: &str) -> bool {
+    list.iter().any(|rule| match rule.strip_suffix("/**") {
+        Some(dir) => is_below(path, dir),
+        None => rule == path,
+    })
+}
+
+/// Files mapped as code, such as libraries, need an exec rule. Not those that the
+/// program can write to, as it could then run anything: they need
+/// allow_write_exec_memory.
+fn with_exec_for_code(rules: &Filesystem, accesses: &[Access]) -> Vec<Access> {
+    let mut rules = rules.clone();
+    // Only for its write rules. Warnings are for the real run.
+    let writes: Vec<Access> = accesses
+        .iter()
+        .filter(|a| a.op & OP_WRITE != 0 && rule_for(a, OP_WRITE, false).is_some())
+        .map(|a| Access { op: a.op & (OP_WRITE | OP_ENTRY), ..a.clone() })
+        .collect();
+    extend_filesystem(&mut rules, &writes);
+
+    let mut accesses = accesses.to_vec();
+    for access in &mut accesses {
+        if access.op == OP_MAPPED && !has_rule(&rules.write, &access.path) {
+            access.op = OP_EXEC;
+        }
+    }
+    accesses
+}
+
 /// Whether something that it mapped as code can be written with these rules.
 fn needs_write_exec_memory(rules: &Filesystem, accesses: &[Access]) -> bool {
-    let has_rule = |list: &[String], path: &str| {
-        list.iter().any(|rule| match rule.strip_suffix("/**") {
-            Some(dir) => is_below(path, dir),
-            None => rule == path,
-        })
-    };
     accesses.iter().any(|access| match access.op {
         OP_MEMORY => true,
         OP_MAPPED => {
@@ -259,6 +283,18 @@ mod tests {
         assert!(needs(OP_MAPPED, "/data/plugin.so") && needs(OP_MAPPED, "/opt/x"));
         assert!(!needs(OP_MAPPED, "/usr/lib/libc.so") && !needs(OP_MAPPED, "/data/bin/x"));
         assert!(needs(OP_MEMORY, "") && !needs(OP_READ, "/data/plugin.so"));
+    }
+
+    #[test]
+    fn code_gets_exec_rules_unless_it_can_be_written() {
+        let accesses = [
+            file(OP_MAPPED, "/usr/lib/libc.so"),
+            file(OP_MAPPED, "/data/plugin.so"),
+            file(OP_WRITE | OP_ENTRY, "/data/other.so"),
+        ];
+        let rules = filesystem(&with_exec_for_code(&Filesystem::default(), &accesses));
+        assert_eq!(rules.exec, ["/usr/lib/libc.so"]);
+        assert_eq!(rules.write, ["/data/**"]);
     }
 
     #[test]

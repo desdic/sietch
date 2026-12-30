@@ -849,58 +849,60 @@ int BPF_PROG(path_rename, const struct path *old_dir, struct dentry *old_dentry,
 // ---- Memory ----------------------------------------------------------------
 // Code that an attacker brings along has to be written before it can run.
 
-// A file that the program may write to is as good as writable memory, even if
-// it is mapped from a descriptor that is only for reading.
+// Mapping a file as code is another way to run it: the dynamic loader starts
+// any program that it can read like this. So it needs an exec rule as well.
 static __always_inline int check_mapped_file(struct file *file)
 {
 	struct scratch *s;
+	bool is_gone;
 	__u32 ops;
 	long len;
 
-	if (BPF_CORE_READ(file, f_mode) & FMODE_WRITE) {
+	// It could still be written to while it runs.
+	if (BPF_CORE_READ(file, f_mode) & FMODE_WRITE && !config.allow_write_exec) {
 		return violation(OP_MEMORY, NULL, NULL);
 	}
 
 	s = get_scratch();
 	if (!s) {
-		return violation(OP_MEMORY, NULL, NULL);
+		return violation(OP_EXEC, NULL, NULL);
 	}
 
 	len = get_path(&file->f_path, s, KFUNC_OR_HELPER);
 	if (len <= 0) {
-		return violation(OP_MEMORY, NULL, NULL);
+		return violation(OP_EXEC, NULL, NULL);
 	}
 
 	ops = allowed_ops_for(&file->f_path, s, len);
-	// It may run its own programs from there, so this would not stop anything.
 	if (ops & OP_EXEC) {
 		return 0;
 	}
 
 	// Deleted, or only in memory. The path does not tell who can write to it.
-	if (!BPF_CORE_READ(file, f_path.dentry, d_inode, i_nlink)) {
-		return violation(OP_MEMORY, s->path, NULL);
+	is_gone = !BPF_CORE_READ(file, f_path.dentry, d_inode, i_nlink);
+	// What the program can write to is as good as writable memory, even if it is
+	// mapped from a descriptor that is only for reading.
+	if (is_gone || ops & OP_WRITE) {
+		return config.allow_write_exec ? 0 : violation(OP_MEMORY, s->path, NULL);
 	}
 
-	if (BPF_CORE_READ(file, f_path.mnt, mnt_flags) & MNT_READONLY) {
-		return 0;
+	// There are no rules yet, so whether it can write to this is not known.
+	if (config.on_violation == RECORD &&
+	    !(BPF_CORE_READ(file, f_path.mnt, mnt_flags) & MNT_READONLY)) {
+		return violation(OP_MAPPED, s->path, NULL);
 	}
 
-	if (config.on_violation == RECORD) {
-		remember(OP_MAPPED, s->path, NULL); // there are no rules yet
-	}
-
-	return ops & OP_WRITE ? violation(OP_MEMORY, s->path, NULL) : 0;
+	return violation(OP_EXEC, s->path, NULL);
 }
 
 SEC("lsm/mmap_file")
 int BPF_PROG(mmap_file, struct file *file, unsigned long asked, unsigned long prot)
 {
-	if (!(prot & PROT_EXEC) || config.allow_write_exec || !contained()) {
+	if (!(prot & PROT_EXEC) || !contained()) {
 		return 0;
 	}
 
-	if (prot & PROT_WRITE) {
+	if (prot & PROT_WRITE && !config.allow_write_exec) {
 		return violation(OP_MEMORY, NULL, NULL);
 	}
 

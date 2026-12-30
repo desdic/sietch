@@ -56,7 +56,7 @@ pub struct Profile {
 
 /// Paths the program may use, as seen inside the container. A path is exact,
 /// unless it ends in "/**", which covers a directory and everything below it.
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Filesystem {
     pub read: Vec<String>,
