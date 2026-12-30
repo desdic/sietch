@@ -23,6 +23,7 @@ char LICENSE[] SEC("license") = "GPL";
 #define PATH_MAX 4096
 #define NAME_SIZE 256
 #define MAX_DEPTH 64
+#define DELETED " (deleted)"
 // The longest key an LPM trie supports. Longer paths match on their start.
 #define S_IFMT 0170000
 #define S_IFDIR 0040000
@@ -53,10 +54,12 @@ char LICENSE[] SEC("license") = "GPL";
 #define KERNEL __attribute__((preserve_access_index))
 // clang-format off
 struct qstr { const unsigned char *name; } KERNEL;
+struct hlist_bl_node { struct hlist_bl_node **pprev; } KERNEL;
 struct vm_area_struct { unsigned long vm_flags; } KERNEL;
 struct super_block { unsigned long s_magic; } KERNEL;
 struct inode { unsigned short i_mode; unsigned int i_nlink; } KERNEL;
 struct dentry {
+	struct hlist_bl_node d_hash;
 	struct qstr d_name;
 	struct super_block *d_sb;
 	struct dentry *d_parent;
@@ -335,6 +338,38 @@ static __always_inline __u32 allowed_ops(struct scratch *s, __u32 len)
 	return ops ? *ops : 0;
 }
 
+// The same for s->path, which get_path made from this path. The kernel adds
+// DELETED to it if the file was deleted or replaced while something still refers
+// to it. The rules for its name then still apply.
+static __always_inline __u32 allowed_ops_for(const struct path *path, struct scratch *s, __u32 len)
+{
+	char ending[sizeof(DELETED)];
+	__u32 end = len - sizeof(DELETED); // both include the NUL
+	__u32 ops;
+
+	// A name can also end like this by itself, so check that it is gone.
+	if (len <= sizeof(DELETED) || BPF_CORE_READ(path, dentry, d_hash.pprev)) {
+		return allowed_ops(s, len);
+	}
+
+	if (end >= PATH_MAX) {
+		return 0; // cannot happen, but the verifier does not know that
+	}
+	// Keeps the compiler from using it before the check, which the verifier of
+	// Linux 6.8 does not understand.
+	barrier_var(end);
+	if (bpf_probe_read_kernel(ending, sizeof(ending), &s->path[end]) ||
+	    __builtin_memcmp(ending, DELETED, sizeof(DELETED))) {
+		return allowed_ops(s, len);
+	}
+
+	s->path[end] = 0;
+	ops = allowed_ops(s, end + 1);
+	s->path[end] = DELETED[0]; // for the log, and for dry runs
+
+	return ops;
+}
+
 // Where a program gets its paths from.
 enum source {
 	KFUNC_OR_HELPER,
@@ -498,7 +533,7 @@ static __always_inline int check_path_in(const struct path *path, __u32 need, bo
 		return 0;
 	}
 
-	missing = need & ~allowed_ops(s, len);
+	missing = need & ~allowed_ops_for(path, s, len);
 
 	return missing ? violation(missing, s->path, NULL) : 0;
 }
@@ -802,7 +837,7 @@ static __always_inline int check_mapped_file(struct file *file)
 		return violation(OP_MEMORY, NULL, NULL);
 	}
 
-	ops = allowed_ops(s, len);
+	ops = allowed_ops_for(&file->f_path, s, len);
 	// It may run its own programs from there, so this would not stop anything.
 	if (ops & OP_EXEC) {
 		return 0;

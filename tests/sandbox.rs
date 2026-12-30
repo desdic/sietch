@@ -1663,6 +1663,41 @@ fn udp_servers_can_answer() {
 
 #[test]
 #[ignore = "needs root; use `make test-sandbox`"]
+fn rules_still_apply_to_replaced_files() {
+    let mut container = Container::new("replaced");
+    container.with_programs();
+    let data = container.dir.join("data");
+    fs::create_dir_all(data.join("all")).unwrap();
+    container.add("/mounts", json!([{ "type": "bind", "source": data, "target": "/data" }]));
+    container.add("/filesystem/read", json!(["/data/all/**", "/data/one"]));
+    container.add("/filesystem/deny", json!(["/data/all/secret"]));
+    let replaced = ["all/secret", "all/other", "one"];
+    // The kernel shows replaced files with this at the end, but this one is not.
+    let misleading = "one (deleted)";
+    for name in replaced.into_iter().chain([misleading]) {
+        fs::write(data.join(name), "old").unwrap();
+    }
+    let paths: Vec<String> =
+        replaced.into_iter().chain([misleading]).map(|name| format!("/data/{name}")).collect();
+    let mut program = vec!["/opt/replaced", "/data/go"];
+    program.extend(paths.iter().map(String::as_str));
+
+    let running = container.start("run", &[], &program);
+    // Started means that it runs, not that it has the references already.
+    sleep(Duration::from_millis(500));
+    for name in replaced {
+        fs::write(data.join("new"), "new").unwrap();
+        fs::rename(data.join("new"), data.join(name)).unwrap();
+    }
+    fs::write(data.join("go"), "").unwrap();
+    let result = running.finish();
+    let expected = "/data/all/secret: EPERM\n/data/all/other: old\n/data/one: old\n\
+                    /data/one (deleted): EPERM\n";
+    assert_eq!(result.stdout, expected, "{}", result.stderr);
+}
+
+#[test]
+#[ignore = "needs root; use `make test-sandbox`"]
 fn verdicts_do_not_mix_under_load() {
     let mut container = Container::new("race");
     container.with_programs();
