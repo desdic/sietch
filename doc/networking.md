@@ -28,7 +28,7 @@ This is a packet filter on the container's cgroup, separate from the `connect` r
 
 - `egress.allow` takes an `address` and optionally a `port` and a `protocol` (`tcp`, `udp` or `icmp`). Without it, the firewall follows the `connect` rules.
 - `egress.deny` always wins. **Use it with broad rules**: `0.0.0.0/0` includes the local network, a VPN and cloud metadata services.
-- Answers to clients of a port in `bind` are allowed.
+- Answers to clients of a port in `bind` are allowed, without a `connect` rule. For UDP, only from the port that the client contacted. The sender of a UDP packet can be faked, so use `egress.deny` for addresses that must never be reached.
 - Packets with IP options or IPv6 extension headers are refused, since those can change where they go.
 - With `on_violation` set to `kill`, packets are dropped but nothing is killed, as a packet does not belong to a process.
 - TCP connections that the firewall refuses time out in the program, rather than failing at once.

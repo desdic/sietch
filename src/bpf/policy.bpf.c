@@ -45,6 +45,7 @@ char LICENSE[] SEC("license") = "GPL";
 #define AF_INET6 10
 #define SOCK_STREAM 1
 #define SOCK_DGRAM 2
+#define IPPROTO_UDP 17
 #define SIN_LEN 16
 #define SIN6_LEN 24
 
@@ -80,7 +81,11 @@ struct sock_common {
 	__u16 skc_num;
 	struct in6_addr skc_v6_rcv_saddr;
 } KERNEL;
-struct sock { struct sock_common __sk_common; struct sock_cgroup_data sk_cgrp_data; } KERNEL;
+struct sock {
+	struct sock_common __sk_common;
+	__u16 sk_protocol;
+	struct sock_cgroup_data sk_cgrp_data;
+} KERNEL;
 struct socket { struct sock *sk; } KERNEL;
 struct msghdr { void *msg_name; int msg_namelen; } KERNEL;
 struct thread_info { __u32 status; } KERNEL;
@@ -850,6 +855,24 @@ int BPF_PROG(file_mprotect, struct vm_area_struct *area, unsigned long asked, un
 
 // ---- Network ---------------------------------------------------------------
 
+// Remote ends that contacted a port the container may bind, and so may get
+// replies.
+struct flow {
+	__u16 family;
+	__u8 protocol;
+	__u8 unused;
+	__u16 local_port;
+	__u16 remote_port;
+	__u8 remote[16];
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 16384);
+	__type(key, struct flow);
+	__type(value, __u32);
+} flows SEC(".maps");
+
 static __always_inline int check_address(struct addr_key *key)
 {
 	__u16 port = key->port;
@@ -885,7 +908,28 @@ static __always_inline void normalize(struct addr_key *key)
 	}
 }
 
-static __always_inline int check_sockaddr(const void *address, int len, __u16 op)
+// Whether this goes to a client, from the port that it contacted. Only for UDP:
+// answers over TCP use the connection that the client made.
+static __always_inline bool is_answer(struct socket *sock, const struct addr_key *to)
+{
+	struct flow flow = {
+		.family = to->family,
+		.protocol = IPPROTO_UDP,
+		.local_port = BPF_CORE_READ(sock, sk, __sk_common.skc_num),
+		.remote_port = to->port,
+	};
+
+	if (BPF_CORE_READ(sock, sk, sk_protocol) != IPPROTO_UDP) {
+		return false;
+	}
+
+	__builtin_memcpy(flow.remote, to->addr, sizeof(flow.remote));
+
+	return bpf_map_lookup_elem(&flows, &flow);
+}
+
+static __always_inline int check_sockaddr(struct socket *sock, const void *address, int len,
+					  __u16 op)
 {
 	struct addr_key key = { .op = op };
 	__u8 raw[SIN6_LEN] = {};
@@ -923,6 +967,9 @@ static __always_inline int check_sockaddr(const void *address, int len, __u16 op
 	}
 
 	normalize(&key);
+	if (op == OP_CONNECT && is_answer(sock, &key)) {
+		return 0;
+	}
 
 	return check_address(&key);
 }
@@ -989,7 +1036,7 @@ int BPF_PROG(socket_connect, struct socket *sock, struct sockaddr *address, int 
 		return 0; // disconnects
 	}
 
-	return check_sockaddr(address, addrlen, OP_CONNECT);
+	return check_sockaddr(sock, address, addrlen, OP_CONNECT);
 }
 
 SEC("lsm/socket_bind")
@@ -999,7 +1046,7 @@ int BPF_PROG(socket_bind, struct socket *sock, struct sockaddr *address, int add
 		return 0;
 	}
 
-	return check_sockaddr(address, addrlen, OP_BIND);
+	return check_sockaddr(sock, address, addrlen, OP_BIND);
 }
 
 // Listening without bind picks a port by itself, so check the actual address.
@@ -1042,7 +1089,7 @@ int BPF_PROG(socket_sendmsg, struct socket *sock, struct msghdr *msg, int size)
 
 	name = msg->msg_name;
 
-	return name ? check_sockaddr(name, msg->msg_namelen, OP_CONNECT) : 0;
+	return name ? check_sockaddr(sock, name, msg->msg_namelen, OP_CONNECT) : 0;
 }
 
 // The host's network namespace is shared, and with it the host's abstract
@@ -1111,7 +1158,6 @@ int BPF_PROG(early_unix_send, struct socket *sock, struct socket *other)
 #define ETH_P_IPV6 0x86dd
 #define IPPROTO_ICMP 1
 #define IPPROTO_TCP 6
-#define IPPROTO_UDP 17
 #define IPPROTO_ICMPV6 58
 #define LOOPBACK_IFINDEX 1
 
@@ -1123,24 +1169,6 @@ struct packet {
 	__u8 source[16];
 	__u8 dest[16];
 };
-
-// Remote ends that contacted a port the container may bind, and so may get
-// replies.
-struct flow {
-	__u16 family;
-	__u8 protocol;
-	__u8 unused;
-	__u16 local_port;
-	__u16 remote_port;
-	__u8 remote[16];
-};
-
-struct {
-	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, 16384);
-	__type(key, struct flow);
-	__type(value, __u32);
-} flows SEC(".maps");
 
 // Returns false for anything whose real destination may not be what it seems.
 static __always_inline bool parse(struct __sk_buff *skb, struct packet *packet)
@@ -1255,7 +1283,10 @@ int firewall_ingress(struct __sk_buff *skb)
 	flow.local_port = p.dest_port;
 	flow.remote_port = p.source_port;
 	__builtin_memcpy(flow.remote, p.source, sizeof(flow.remote));
-	if (!bpf_map_lookup_elem(&flows, &flow) && may_bind(&p)) {
+	// A dry run has no rules yet. What the program contacted first is recorded
+	// before the answer arrives here.
+	if (!bpf_map_lookup_elem(&flows, &flow) &&
+	    (config.on_violation == RECORD || may_bind(&p))) {
 		bpf_map_update_elem(&flows, &flow, &one, BPF_ANY);
 	}
 

@@ -1614,6 +1614,55 @@ fn reading_does_not_allow_truncating() {
 
 #[test]
 #[ignore = "needs root; use `make test-sandbox`"]
+fn udp_servers_can_answer() {
+    let mut container = Container::new("udp");
+    container.with_programs();
+    container.add("/seccomp/syscalls", json!(["bind", "recvfrom", "sendto"]));
+    // Returns the lengths of the answers as well.
+    let talk = |container: &Container, subcommand: &str, options: &[&str], program: &[&str]| {
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let running = container.start(subcommand, options, program);
+        // Started means that it runs, not that it listens already.
+        sleep(Duration::from_millis(500));
+        client.send_to(b"question", format!("127.0.0.1:{}", program[1])).unwrap();
+        let mut data = [0; 16];
+        let answers: Vec<usize> = (0..2).map_while(|_| client.recv(&mut data).ok()).collect();
+        (running.finish(), answers)
+    };
+    let free_port = || UdpSocket::bind("0.0.0.0:0").unwrap().local_addr().unwrap().port();
+
+    let expected = "bind: worked\nother before: EPERM\nreceive: worked\nanswer: worked\n\
+                    other after: EPERM\nfrom another port: EPERM\nconnect other: EPERM\n\
+                    connect client: worked\nsend connected: worked\n";
+    let other = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let other_port = other.local_addr().unwrap().port().to_string();
+    for (address, version) in [("0.0.0.0", None), ("::", Some("6"))] {
+        let port = free_port();
+        container.profile["network"] =
+            json!({ "mode": "host", "bind": [{ "address": address, "port": port }] });
+        let port = port.to_string();
+        let mut program = vec!["/opt/udp", &port, &other_port];
+        program.extend(version);
+        let (result, answers) = talk(&container, "run", &[], &program);
+        assert_eq!(result.stdout, expected, "{address}: {}", result.stderr);
+        assert_eq!(answers, [6, 5]);
+    }
+
+    // A dry run does not make rules for the clients.
+    container.profile["network"] = json!({ "mode": "host" });
+    let output = container.dir.join("learned.json");
+    let options = ["--output", output.to_str().unwrap()];
+    let port = free_port().to_string();
+    let (result, answers) = talk(&container, "dry-run", &options, &["/opt/udp", &port, "0"]);
+    assert_eq!(answers, [6, 5], "{}", result.stderr);
+    let learned: Value = serde_json::from_str(&fs::read_to_string(&output).unwrap()).unwrap();
+    assert_eq!(learned["network"]["connect"], json!([]));
+    assert_eq!(learned["network"]["bind"][0]["port"].to_string(), port);
+}
+
+#[test]
+#[ignore = "needs root; use `make test-sandbox`"]
 fn verdicts_do_not_mix_under_load() {
     let mut container = Container::new("race");
     container.with_programs();

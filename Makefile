@@ -20,7 +20,7 @@ ifeq ($(shell uname -m),x86_64)
 TEST_ROOTFS   += rootfs/test-arch
 endif
 TEST_PROGRAMS := target/test-programs
-PROGRAMS      := net race app many reach serve firewall args memory rename truncate
+PROGRAMS      := net race app many reach serve firewall args memory rename truncate udp
 ifeq ($(shell uname -m),x86_64)
 PROGRAMS      += abi-i386 abi-x32
 endif
