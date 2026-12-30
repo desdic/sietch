@@ -25,7 +25,7 @@ ifeq ($(shell uname -m),x86_64)
 PROGRAMS      += abi-i386 abi-x32
 endif
 
-.PHONY: all build test test-sandbox lint format format-check clean rootfs rootfs-ubuntu rootfs-arch rootfs-claude rootfs-apache-php
+.PHONY: all build test test-programs test-sandbox test-vm lint format format-check clean rootfs rootfs-ubuntu rootfs-arch rootfs-claude rootfs-apache-php
 
 all: build
 
@@ -37,9 +37,16 @@ test:
 
 # Runs real containers, so it needs root, Docker and clang. Only the test binary
 # itself runs under sudo.
-test-sandbox: $(TEST_ROOTFS) $(addprefix $(TEST_PROGRAMS)/,$(PROGRAMS))
+test-programs: $(addprefix $(TEST_PROGRAMS)/,$(PROGRAMS))
+
+test-sandbox: $(TEST_ROOTFS) test-programs
 	cargo --config "target.'cfg(all())'.runner = 'sudo'" \
 		test --test sandbox -- --ignored --test-threads=8
+
+# The same tests on Ubuntu's kernel, in a virtual machine. Only needs Docker.
+test-vm: $(TEST_ROOTFS)
+	docker build -t sietch-test-vm -f tests/vm/Dockerfile .
+	docker run --rm $(if $(wildcard /dev/kvm),--device /dev/kvm) sietch-test-vm
 
 rootfs/test:
 	$(MAKE) rootfs DOCKERFILE=examples/images/alpine.Dockerfile IMAGE=sietch-test DEST=$@

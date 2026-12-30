@@ -1076,9 +1076,10 @@ fn has_its_own_terminal() {
     assert_eq!(settings.len(), 2, "{output}");
     assert_eq!(settings[0], settings[1], "the terminal was not restored");
 
-    // Only the output is a terminal, and Ctrl-C still works.
+    // Only the output is a terminal, and Ctrl-C still works. It reaches the shell
+    // around it as well, and dash would quit without the trap.
     let output = in_terminal(
-        &format!("echo piped | {run} -- /bin/sh -c 'cat; test -t 1 && echo out; sleep 60'; \
+        &format!("trap : INT; echo piped | {run} -- /bin/sh -c 'cat; test -t 1 && echo out; sleep 60'; \
                   echo code=$?"),
         &[("out", "\x03")],
     );

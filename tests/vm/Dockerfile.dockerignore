@@ -1,0 +1,9 @@
+*
+!Cargo.toml
+!Cargo.lock
+!build.rs
+!Makefile
+!src
+!tests
+!examples
+!rootfs/test*

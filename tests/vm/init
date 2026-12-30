@@ -1,0 +1,26 @@
+#!/bin/bash
+# The first program in the virtual machine: runs the tests and turns it off.
+
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+mkdir -p /dev/pts /dev/shm
+ln -s /proc/self/fd /dev/fd
+ln -s /proc/self/fd/0 /dev/stdin
+ln -s /proc/self/fd/1 /dev/stdout
+ln -s /proc/self/fd/2 /dev/stderr
+mount -t devpts devpts /dev/pts
+mount -t tmpfs shm /dev/shm
+mount -t tmpfs run /run
+mount -t cgroup2 cgroup2 /sys/fs/cgroup
+mount -t securityfs security /sys/kernel/security
+ip link set lo up
+cd /sietch || exit
+
+echo "Linux $(uname -r)"
+/sandbox-tests --ignored --test-threads=4 2>&1 | cat
+echo "sandbox tests: exit code ${PIPESTATUS[0]}"
+sync
+echo o > /proc/sysrq-trigger
+sleep 10

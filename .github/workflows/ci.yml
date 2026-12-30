@@ -35,7 +35,22 @@ jobs:
       - name: Build
         run: make build
 
-      # The sandbox tests need root and a kernel with the BPF LSM turned on, so
-      # they are only compiled here. Run them with `make test-sandbox`.
+      # Only compiles the sandbox tests; the next job runs them.
       - name: Test
         run: make test
+
+  # These need a kernel with the BPF LSM turned on, so a virtual machine. It has
+  # Ubuntu's kernel, whose eBPF verifier refuses more than those of newer ones.
+  sandbox-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Allow hardware virtualization
+        run: sudo chmod 666 /dev/kvm
+
+      - name: Sandbox tests
+        run: make test-vm

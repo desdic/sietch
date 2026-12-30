@@ -1,0 +1,17 @@
+#!/bin/bash
+# Starts the virtual machine, and passes on whether the tests succeeded.
+
+set -o pipefail
+if [ -w /dev/kvm ]; then
+	speed=(-enable-kvm -cpu host)
+else
+	echo "warning: without /dev/kvm, this is very slow" >&2
+	speed=(-cpu max)
+fi
+
+# -snapshot leaves the disk as it is.
+timeout 900 qemu-system-x86_64 "${speed[@]}" -smp 4 -m 4G -nographic -no-reboot -nic none \
+	-kernel /vmlinuz -drive file=/disk.img,format=raw,if=virtio -snapshot \
+	-append "console=ttyS0 quiet root=/dev/vda rw init=/init panic=-1 lsm=landlock,lockdown,yama,integrity,apparmor,bpf" \
+	</dev/null 2>&1 | tr -d '\r' | tee /output
+grep -q '^sandbox tests: exit code 0$' /output
